@@ -1,0 +1,8 @@
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+}
+dependencyResolutionManagement {
+    repositories { mavenCentral(); google() }
+}
+rootProject.name = "WithFam"
+include(":android", ":server")

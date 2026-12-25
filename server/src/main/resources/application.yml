@@ -1,0 +1,15 @@
+spring:
+  application:
+    name: withfam-server
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/withfam}
+    username: ${DB_USER:withfam}
+    password: ${DB_PASSWORD:withfam}
+  flyway:
+    enabled: true
+withfam:
+  test-identity:
+    # Local/test builds only. Production uses Firebase Auth ID tokens.
+    enabled: ${WITHFAM_TEST_IDENTITY:false}
+server:
+  port: 8080

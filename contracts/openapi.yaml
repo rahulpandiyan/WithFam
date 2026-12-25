@@ -1,0 +1,125 @@
+openapi: 3.1.0
+info:
+  title: WithFam API (Phase 1)
+  version: 0.1.0
+  description: >
+    Status-only foundation. Authentication is Bearer session token in Phase 1
+    (test-identity, local only); Firebase Auth ID tokens replace it before staging.
+    Check-ins never carry coordinates in this phase.
+servers:
+  - url: http://localhost:8080
+paths:
+  /v1/test-sessions:
+    post:
+      summary: Create/reuse a local test identity session (disabled unless enabled)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TestSessionReq' }
+      responses: { '200': { $ref: '#/components/responses/Session' }, '404': { $ref: '#/components/responses/Error' } }
+  /v1/circles:
+    post:
+      summary: Create a circle; caller becomes owner/member
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CircleReq' }
+      responses: { '200': { $ref: '#/components/responses/Circle' } }
+  /v1/circles/{id}/invites:
+    post:
+      summary: Create a single-use expiring invite (plaintext returned once)
+      parameters: [{ $ref: '#/components/parameters/CircleId' }]
+      responses: { '200': { $ref: '#/components/responses/Invite' }, '403': { $ref: '#/components/responses/Error' } }
+  /v1/invites/{token}/accept:
+    post:
+      summary: Accept an invite; membership alone grants no visibility
+      parameters: [{ name: token, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { $ref: '#/components/responses/Circle' }, '400': { $ref: '#/components/responses/Error' } }
+  /v1/grants:
+    post:
+      summary: Owner grants one viewer STATUS_ONLY visibility (owner derived from session)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GrantReq' }
+      responses: { '200': { $ref: '#/components/responses/Grant' }, '403': { $ref: '#/components/responses/Error' }, '422': { $ref: '#/components/responses/Error' } }
+  /v1/grants/{id}:
+    delete:
+      summary: Revoke a grant (owner only). Revocation hides matching events immediately.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/Revoked' }, '403': { $ref: '#/components/responses/Error' }, '409': { $ref: '#/components/responses/Error' } }
+  /v1/check-ins:
+    post:
+      summary: Submit a manual "I'm OK" status event. Idempotent per (device, clientEventId). Coordinates rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CheckInReq' }
+      responses: { '200': { $ref: '#/components/responses/Event' }, '422': { $ref: '#/components/responses/Error' } }
+  /v1/feed:
+    get:
+      summary: Status events from subjects who currently grant the caller visibility
+      responses: { '200': { $ref: '#/components/responses/Feed' } }
+  /v1/latest/{subjectId}:
+    get:
+      summary: Latest authorized event for a subject (404 when unauthorized; no existence leak)
+      parameters: [{ name: subjectId, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { $ref: '#/components/responses/FeedItem' }, '404': { $ref: '#/components/responses/Error' } }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  parameters:
+    CircleId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Error: { description: error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Session: { description: ok, content: { application/json: { schema: { type: object, properties: { userId: { format: uuid }, deviceId: { format: uuid }, token: { type: string } } } } } }
+    Circle: { description: ok, content: { application/json: { schema: { type: object, properties: { circleId: { format: uuid } } } } } }
+    Invite: { description: ok, content: { application/json: { schema: { type: object, properties: { inviteToken: { type: string } } } } } }
+    Revoked: { description: ok, content: { application/json: { schema: { type: object, properties: { revoked: { type: boolean } } } } } }
+    Grant: { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Grant' } } } }
+    Event: { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/StatusEvent' } } } }
+    Feed: { description: ok, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/FeedItem' } } } } }
+    FeedItem: { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/FeedItem' } } } }
+  schemas:
+    Error: { type: object, properties: { error: { type: string } } }
+    TestSessionReq: { type: object, required: [email, displayName], properties: { email: { type: string, format: email }, displayName: { type: string } } }
+    CircleReq: { type: object, required: [name], properties: { name: { type: string } } }
+    GrantReq:
+      type: object, required: [circleId, viewerId, scope]
+      properties:
+        circleId: { format: uuid }
+        viewerId: { format: uuid }
+        scope: { type: string, enum: [STATUS_ONLY] }
+        validUntil: { type: string, format: date-time, nullable: true }
+    Grant:
+      type: object
+      properties:
+        id: { format: uuid }, circleId: { format: uuid }, ownerId: { format: uuid }, viewerId: { format: uuid }
+        scope: { type: string }, validFrom: { type: string, format: date-time }, validUntil: { nullable: true, type: string, format: date-time }
+        revokedAt: { nullable: true, type: string, format: date-time }, version: { type: integer }
+    CheckInReq:
+      type: object, required: [clientEventId, kind, observedAt]
+      properties:
+        clientEventId: { format: uuid }
+        kind: { type: string, enum: [OK] }
+        observedAt: { type: string, format: date-time }
+        placeLabel: { type: string, maxLength: 80, nullable: true }
+        lat: { type: number, nullable: true, description: "Rejected in Phase 1 for status-only." }
+        lon: { type: number, nullable: true }
+    StatusEvent:
+      type: object
+      properties:
+        id: { format: uuid }, clientEventId: { format: uuid }, deviceId: { format: uuid }, subjectId: { format: uuid }
+        kind: { type: string }, placeLabel: { nullable: true, type: string }
+        observedAt: { type: string, format: date-time }, receivedAt: { type: string, format: date-time }
+    FeedItem:
+      type: object
+      properties:
+        subjectId: { format: uuid }, subjectName: { type: string }, kind: { type: string }
+        placeLabel: { nullable: true, type: string }
+        observedAt: { type: string, format: date-time }, receivedAt: { type: string, format: date-time }

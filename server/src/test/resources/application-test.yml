@@ -1,0 +1,10 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:withfam;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  flyway:
+    enabled: false
+withfam:
+  test-identity:
+    enabled: true
