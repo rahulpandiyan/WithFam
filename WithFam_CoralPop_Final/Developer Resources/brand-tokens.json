@@ -1,0 +1,36 @@
+{
+  "brand": {
+    "primary": "#FF596A",
+    "secondary": "#150B14",
+    "accent": "#FFE0BA",
+    "on_primary": "#150B14"
+  },
+  "light": {
+    "background": "#FFF5F3",
+    "surface": "#FFFFFF",
+    "text": "#231725",
+    "muted": "#685765",
+    "action": "#FF596A",
+    "action_text": "#150B14",
+    "action_outline": "#231725",
+    "success": "#176044",
+    "info": "#2757A0",
+    "warning": "#85511B",
+    "error": "#A1263B",
+    "paused": "#4E5968"
+  },
+  "dark": {
+    "background": "#17111D",
+    "surface": "#2C202E",
+    "text": "#FFF5F3",
+    "muted": "#DBCCD8",
+    "action": "#FF596A",
+    "action_text": "#150B14",
+    "action_outline": "#FF596A",
+    "success": "#8EDAAC",
+    "info": "#A7C9FF",
+    "warning": "#FFD397",
+    "error": "#FF9EAA",
+    "paused": "#C6CBD1"
+  }
+}

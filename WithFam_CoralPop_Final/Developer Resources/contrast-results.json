@@ -1,0 +1,47 @@
+{
+  "WCAG_2_2": {
+    "light": {
+      "text on background": 16.06,
+      "muted on background": 6.24,
+      "success on background": 7.02,
+      "info on background": 6.63,
+      "warning on background": 6.15,
+      "error on background": 6.87,
+      "paused on background": 6.64,
+      "text on surface": 17.2,
+      "muted on surface": 6.69,
+      "success on surface": 7.52,
+      "info on surface": 7.1,
+      "warning on surface": 6.58,
+      "error on surface": 7.35,
+      "paused on surface": 7.11,
+      "action label": 6.32,
+      "outline on background": 16.06
+    },
+    "dark": {
+      "text on background": 17.28,
+      "muted on background": 12.03,
+      "success on background": 11.26,
+      "info on background": 10.97,
+      "warning on background": 13.24,
+      "error on background": 9.45,
+      "paused on background": 11.34,
+      "text on surface": 14.49,
+      "muted on surface": 10.08,
+      "success on surface": 9.44,
+      "info on surface": 9.19,
+      "warning on surface": 11.1,
+      "error on surface": 7.92,
+      "paused on surface": 9.51,
+      "action label": 6.32,
+      "outline on background": 6.07
+    }
+  },
+  "icon_on_coral": 6.32,
+  "color_vision_model": {
+    "Typical": 6.32,
+    "Protan": 4.77,
+    "Deutan": 7.36,
+    "Tritan*": 5.43
+  }
+}
