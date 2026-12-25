@@ -1,8 +1,36 @@
+import java.util.Properties
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url = uri("https://maven.mappls.com/repository/mappls/") }
+    }
+    dependencies {
+        classpath("com.mappls.services:mappls-services:1.0.1")
+    }
+}
+
 plugins {
-    id("com.android.application") version "8.11.1"
+    id("com.android.application") version "8.13.2"
     kotlin("android") version "2.2.21"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
+    id("com.google.gms.google-services") version "4.4.2"
 }
+
+val mapProvider = (providers.gradleProperty("withfam.mapProvider").orNull ?: "mappls").lowercase()
+val useMappls = mapProvider == "mappls"
+if (useMappls) {
+    apply(plugin = "com.mappls.services.android")
+}
+
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use(::load)
+}
+val mapboxAccessToken = localProps.getProperty("MAPBOX_ACCESS_TOKEN")
+    ?: System.getenv("MAPBOX_ACCESS_TOKEN")
+    ?: ""
 
 android {
     namespace = "app.withfam.mobile"
@@ -11,10 +39,25 @@ android {
         applicationId = "app.withfam.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 6
+        versionName = "0.5.0"
+        resValue("string", "mapbox_access_token", mapboxAccessToken)
+        buildConfigField("String", "MAP_PROVIDER", "\"$mapProvider\"")
     }
-    buildFeatures { compose = true }
+    sourceSets {
+        getByName("main") {
+            java.srcDir(if (useMappls) "src/mappls/kotlin" else "src/mapbox/kotlin")
+        }
+    }
+    buildTypes {
+        create("pilot") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
+    }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -22,9 +65,23 @@ android {
 }
 kotlin { jvmToolchain(17) }
 dependencies {
+    implementation("com.google.firebase:firebase-auth:23.2.1")
+    implementation("com.google.firebase:firebase-firestore:25.1.4")
+    implementation("com.google.firebase:firebase-messaging:24.1.1")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    if (useMappls) {
+        implementation(platform("com.mappls.sdk:mappls-bom:2.0.4"))
+        implementation("com.mappls.sdk:mappls-android-sdk")
+    } else {
+        implementation("com.mapbox.maps:android-ndk27:11.37.1")
+    }
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

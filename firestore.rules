@@ -1,0 +1,144 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function uid() { return request.auth.uid; }
+  function verified() { return request.auth != null && request.auth.token.email_verified == true; }
+  function profile(id) { return /databases/$(database)/documents/wfUsers/$(id); }
+  function group(id) { return /databases/$(database)/documents/wfCircles/$(id); }
+  function invite(id) { return /databases/$(database)/documents/wfInvites/$(id); }
+  function member(cid) { return verified() && get(profile(uid())).data.circle == cid; }
+  function same(a,b) { return verified() && get(profile(a)).data.circle == get(profile(b)).data.circle; }
+  function redeemed(cid,code) {
+    return get(invite(code)).data.circle == cid && get(invite(code)).data.used == ''
+      && getAfter(invite(code)).data.used == uid();
+  }
+  match /wfUsers/{user} {
+   allow get: if verified() && user == uid();
+   allow create: if verified() && user == uid()
+     && request.resource.data.keys().hasOnly(['circle','code'])
+     && (getAfter(group(request.resource.data.circle)).data.owner == uid()
+         || redeemed(request.resource.data.circle,request.resource.data.code));
+   match /devices/{deviceId} {
+    allow read, delete: if verified() && user == uid();
+    allow create, update: if verified() && user == uid()
+      && request.resource.data.keys().hasOnly(['token','platform','updated'])
+      && request.resource.data.token is string
+      && request.resource.data.token.size() >= 20 && request.resource.data.token.size() <= 4096
+      && request.resource.data.platform == 'android'
+      && request.resource.data.updated == request.time;
+   }
+  }
+  match /wfCircles/{cid} {
+   allow get: if member(cid);
+   allow create: if verified() && request.resource.data.keys().hasOnly(['owner','name'])
+     && request.resource.data.owner == uid() && request.resource.data.name is string
+     && request.resource.data.name.size() <= 48 && getAfter(profile(uid())).data.circle == cid;
+   match /members/{id} {
+    allow read: if member(cid);
+    allow update: if member(cid) && id == uid()
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photo'])
+      && (!('photo' in request.resource.data) ||
+        (request.resource.data.photo is bytes && request.resource.data.photo.size() <= 32768));
+    allow create: if verified() && id == uid() && getAfter(profile(id)).data.circle == cid
+      && request.resource.data.keys().hasOnly(['name']) && request.resource.data.name is string
+      && request.resource.data.name.size() <= 32;
+   }
+   match /places/{placeId} {
+    allow read: if member(cid);
+    allow create: if member(cid)
+      && request.resource.data.keys().hasOnly(['label','lat','lon','radius','createdBy','createdByName','created'])
+      && request.resource.data.createdBy == uid()
+      && request.resource.data.createdByName is string
+      && request.resource.data.createdByName.size() >= 1 && request.resource.data.createdByName.size() <= 32
+      && request.resource.data.label is string
+      && request.resource.data.label.size() >= 1 && request.resource.data.label.size() <= 32
+      && request.resource.data.lat is number && request.resource.data.lat >= -90 && request.resource.data.lat <= 90
+      && request.resource.data.lon is number && request.resource.data.lon >= -180 && request.resource.data.lon <= 180
+      && request.resource.data.radius is number && request.resource.data.radius >= 50 && request.resource.data.radius <= 500
+      && request.resource.data.created == request.time;
+    allow update: if member(cid) && resource.data.createdBy == uid()
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['label','radius'])
+      && request.resource.data.label is string
+      && request.resource.data.label.size() >= 1 && request.resource.data.label.size() <= 32
+      && request.resource.data.radius is number && request.resource.data.radius >= 50 && request.resource.data.radius <= 500;
+    allow delete: if member(cid) && resource.data.createdBy == uid();
+   }
+   match /events/{eventId} {
+    allow read: if member(cid);
+    allow create: if member(cid)
+      && request.resource.data.keys().hasOnly(['eventId','circle','subject','subjectName','type','placeId','placeLabel','observedAt','created','dispatched'])
+      && request.resource.data.circle == cid
+      && request.resource.data.subject == uid()
+      && request.resource.data.subjectName is string
+      && request.resource.data.subjectName.size() >= 1 && request.resource.data.subjectName.size() <= 32
+      && request.resource.data.eventId is string
+      && request.resource.data.eventId.size() >= 1 && request.resource.data.eventId.size() <= 160
+      && (request.resource.data.type in ['ARRIVED','DEPARTED','TRIP_START','SOS']
+          || (request.resource.data.type in ['RIDE_CHECK','RIDE_REPLY']
+            && request.resource.data.eventId == eventId
+            && request.resource.data.placeId == '' && request.resource.data.placeLabel == ''
+            && request.resource.data.observedAt >= request.time - duration.value(2,'m')
+            && request.resource.data.observedAt <= request.time + duration.value(1,'m')))
+      && request.resource.data.placeId is string && request.resource.data.placeId.size() <= 80
+      && request.resource.data.placeLabel is string && request.resource.data.placeLabel.size() <= 32
+      && request.resource.data.observedAt is timestamp
+      && request.resource.data.created == request.time
+      && request.resource.data.dispatched == false;
+    allow update, delete: if false;
+   }
+  }
+  match /wfInvites/{code} {
+   allow get: if verified() && resource.data.used == '' && request.time < resource.data.created + duration.value(7,'d');
+   allow create: if member(request.resource.data.circle)
+      && request.resource.data.keys().hasOnly(['circle','created','used'])
+      && request.resource.data.created == request.time && request.resource.data.used == '';
+   allow update: if verified() && resource.data.used == '' && request.resource.data.used == uid()
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used'])
+      && request.time < resource.data.created + duration.value(7,'d')
+      && getAfter(profile(uid())).data.circle == resource.data.circle;
+  }
+  match /wfUsers/{owner}/shares/{viewer} {
+   function grant() { return /databases/$(database)/documents/wfUsers/$(owner)/shares/$(viewer); }
+   function writer() { return verified() && uid() == owner && owner != viewer && same(owner,viewer); }
+   function active(g) { return g.until == null || g.until > request.time; }
+   allow get: if verified() && (uid() == owner || uid() == viewer) && same(owner,viewer);
+   allow create, update: if writer()
+     && (!exists(grant()) || !active(resource.data))
+     && request.resource.data.keys().hasOnly(['id','from','until','ongoing','shareBattery'])
+     && request.resource.data.id is string && request.resource.data.from == request.time
+     && (!('shareBattery' in request.resource.data) || request.resource.data.shareBattery is bool)
+     && ((request.resource.data.ongoing == true && request.resource.data.until == null)
+       || (request.resource.data.ongoing == false && request.resource.data.until > request.time
+       && request.resource.data.until <= request.time + duration.value(1,'h')));
+   allow update: if writer() && active(resource.data)
+     && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shareBattery'])
+     && request.resource.data.shareBattery is bool;
+   allow delete: if writer();
+   match /points/latest {
+    function authorized() {
+      let g = get(grant()).data;
+      return active(g) && (resource == null || (resource.data.id == g.id && resource.data.received >= g.from
+        && resource.data.received > request.time - duration.value(15,'m')));
+    }
+    function valid(p,g) {
+      return active(g) && p.keys().hasOnly(['id','received','time','lat','lon','accuracy','speed','heading','battery','travel'])
+        && (!('travel' in p) || ('speed' in p && p.travel in ['STILL','WALK','RUN','CYCLE','RIDE','CAR','MOTO','BUS','RAIL','AUTO','MOVING']))
+        && (!('speed' in p) || (p.speed is number && p.speed >= 0 && p.speed <= 75))
+        && (!('heading' in p) || (p.heading is number && p.heading >= 0 && p.heading < 360 && p.speed >= 1))
+        && (!('battery' in p) || (g.get('shareBattery',false) && p.battery is int && p.battery >= 0 && p.battery <= 100))
+        && p.id == g.id && p.received == request.time && p.time >= g.from
+        && p.time >= request.time - duration.value(120,'s') && p.time <= request.time + duration.value(10,'s')
+        && p.lat >= -90 && p.lat <= 90 && p.lon >= -180 && p.lon <= 180
+        && p.accuracy > 0 && p.accuracy <= 75;
+    }
+    allow get: if writer();
+    allow update: if writer() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['battery'])
+      && !('battery' in request.resource.data);
+    allow get: if verified() && uid() == viewer && same(owner,viewer) && authorized();
+    allow create, update: if writer() && valid(request.resource.data,get(grant()).data)
+      && (resource == null || resource.data.id != request.resource.data.id || request.resource.data.time > resource.data.time);
+    allow delete: if writer();
+   }
+  }
+ }
+}

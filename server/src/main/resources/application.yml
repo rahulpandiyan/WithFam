@@ -11,5 +11,10 @@ withfam:
   test-identity:
     # Local/test builds only. Production uses Firebase Auth ID tokens.
     enabled: ${WITHFAM_TEST_IDENTITY:false}
+  fcm:
+    # Set FIREBASE_SERVICE_ACCOUNT_PATH (or GOOGLE_APPLICATION_CREDENTIALS) when hosting the relay.
+    # Never commit service account JSON files to git.
+    enabled: ${WITHFAM_FCM_ENABLED:true}
+    credentials-path: ${FIREBASE_SERVICE_ACCOUNT_PATH:}
 server:
   port: 8080

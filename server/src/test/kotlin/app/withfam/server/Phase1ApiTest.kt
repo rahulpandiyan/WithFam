@@ -63,6 +63,86 @@ class Phase1ApiTest(
             .andExpect(status().isOk).andReturn().response.contentAsString
 
     @Test
+    fun `ongoing exact sharing requires explicit opt in and remains revocable`() {
+        val (a,b,_) = connectedPair("continuous")
+        fun family(token: String) = json(mvc.perform(get("/v1/family").with(auth(token))).andReturn().response.contentAsString)
+        val circle = family(a.second)["circleId"].asText()
+        fun share(extra: String) = mvc.perform(post("/v1/grants").with(auth(a.second)).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"circleId":"$circle","viewerId":"${b.first}","scope":"EXACT"$extra}"""))
+        share("").andExpect(status().isBadRequest)
+        val result = json(share(""","continuous":true""").andExpect(status().isOk).andReturn().response.contentAsString)
+        assertTrue(result["validUntil"].isNull)
+        assertTrue(family(b.second)["members"][0]["sharesLocation"].asBoolean())
+        assertFalse(family(a.second)["members"][0]["sharesLocation"].asBoolean())
+        mvc.perform(delete("/v1/grants/${result["id"].asText()}").with(auth(a.second))).andExpect(status().isOk)
+        assertFalse(family(b.second)["members"][0]["sharesLocation"].asBoolean())
+    }
+
+    @Test
+    fun `map has separate authorization and revocation`() {
+        val (a, b, statusId) = connectedPair("map")
+        val c = session("outsider@map.test", "Third")
+        val circle = json(mvc.perform(get("/v1/family").with(auth(a.second))).andReturn().response.contentAsString)["circleId"].asText()
+        fun upload(id: String) = mvc.perform(post("/v1/map/$id").with(auth(a.second)).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"lat":12.97,"lon":77.59,"accuracy":20,"time":"${Instant.now()}"}"""))
+        upload(statusId.toString()).andExpect(status().isForbidden)
+        val id = json(mvc.perform(post("/v1/grants").with(auth(a.second)).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"circleId":"$circle","viewerId":"${b.first}","scope":"EXACT","validUntil":"${Instant.now().plusSeconds(60)}"}"""))
+            .andExpect(status().isOk).andReturn().response.contentAsString)["id"].asText()
+        upload(id).andExpect(status().isOk)
+        fun count(token: String) = json(mvc.perform(get("/v1/map").with(auth(token))).andReturn().response.contentAsString).size()
+        assertEquals(1, count(b.second))
+        assertEquals(0, count(c.second))
+        mvc.perform(delete("/v1/grants/$id").with(auth(a.second))).andExpect(status().isOk)
+        assertEquals(0, count(b.second))
+        upload(id).andExpect(status().isForbidden)
+    }
+
+    @Test
+    fun `family lists peers without email and only the callers grants`() {
+        val (a, b, grant) = connectedPair("roster")
+        fun family(token: String) = json(mvc.perform(get("/v1/family").with(auth(token)))
+            .andExpect(status().isOk).andReturn().response.contentAsString)
+        val owner = family(a.second)
+        assertEquals(b.first.toString(), owner["members"][0]["id"].asText())
+        assertFalse(owner.toString().contains("@"))
+        assertEquals(grant.toString(), owner["grants"][0]["id"].asText())
+        assertEquals(0, family(b.second)["grants"].size())
+        val circle = owner["circleId"].asText()
+        mvc.perform(post("/v1/grants").with(auth(a.second)).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"circleId":"$circle","viewerId":"${b.first}","scope":"STATUS_ONLY"}"""))
+            .andExpect(status().isConflict)
+        mvc.perform(get("/v1/family")).andExpect(status().isUnauthorized)
+    }
+
+    @Test
+    fun `pause hides accepted events and rejects pending events for the old audience`() {
+        val (a, b, grant) = connectedPair("pause")
+        fun send() = mvc.perform(post("/v1/check-ins").with(auth(a.second)).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"clientEventId":"${UUID.randomUUID()}","kind":"OK","observedAt":"${Instant.now()}","grantIds":["$grant"]}"""))
+        send().andExpect(status().isOk)
+        mvc.perform(get("/v1/latest/${a.first}").with(auth(b.second))).andExpect(status().isOk)
+        repeat(2) { mvc.perform(post("/v1/pause").with(auth(a.second))).andExpect(status().isOk) }
+        send().andExpect(status().isConflict)
+        mvc.perform(get("/v1/latest/${a.first}").with(auth(b.second))).andExpect(status().isNotFound)
+    }
+
+    @Test
+    fun `one use invitation grants membership without sharing`() {
+        val a = session("owner@local.test", "Owner")
+        val b = session("member@local.test", "Member")
+        val c = session("other@local.test", "Other")
+        val circle = json(mvc.perform(post("/v1/circles").with(auth(a.second)).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"name":"Circle"}""")).andReturn().response.contentAsString)["circleId"].asText()
+        val code = json(mvc.perform(post("/v1/circles/$circle/invites").with(auth(a.second)))
+            .andReturn().response.contentAsString)["inviteToken"].asText()
+        mvc.perform(post("/v1/invites/$code/accept").with(auth(b.second))).andExpect(status().isOk)
+        mvc.perform(post("/v1/invites/$code/accept").with(auth(c.second))).andExpect(status().isBadRequest)
+        checkIn(a.second, UUID.randomUUID(), Instant.now())
+        mvc.perform(get("/v1/latest/${a.first}").with(auth(b.second))).andExpect(status().isNotFound)
+    }
+
+    @Test
     fun `authorized viewer sees status-only check-in without coordinates`() {
         val (a, b, _) = connectedPair("happy")
         checkIn(a.second, UUID.randomUUID(), Instant.now())

@@ -1,0 +1,15 @@
+[Unit]
+Description=WithFam Firestore notification relay
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/withfam-relay
+Environment=FIREBASE_SERVICE_ACCOUNT_PATH=%h/withfam-relay/credentials.json
+ExecStart=/usr/bin/java -Xmx256m -jar relay.jar --spring.profiles.active=relay
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

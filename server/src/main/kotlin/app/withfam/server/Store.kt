@@ -2,6 +2,8 @@ package app.withfam.server
 
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.stereotype.Repository
+import org.springframework.transaction.annotation.Transactional
+import org.springframework.http.HttpStatus
 import java.sql.Timestamp
 import java.time.Instant
 import java.util.UUID
@@ -30,6 +32,7 @@ data class FeedItem(
     val placeLabel: String?, val observedAt: Instant, val receivedAt: Instant,
 )
 
+@org.springframework.context.annotation.Profile("!relay")
 @Repository
 class Store(private val db: JdbcTemplate) {
 
@@ -72,7 +75,55 @@ class Store(private val db: JdbcTemplate) {
         }, sha256(token),
     ).firstOrNull()
 
+    data class Member(val id: UUID, val name: String, val sharesLocation: Boolean)
+    data class Family(val circleId: UUID?, val name: String?, val members: List<Member>, val grants: List<Grant>)
+
+    fun family(user: UUID): Family {
+        val circle = db.query(
+            """SELECT c.id,c.name FROM circles c JOIN memberships m ON m.circle_id=c.id
+               WHERE m.user_id=?""",
+            { r, _ -> r.getObject(1, UUID::class.java) to r.getString(2) }, user
+        ).singleOrNull() ?: return Family(null, null, emptyList(), emptyList())
+        val incoming = db.query(
+            "SELECT * FROM grants WHERE viewer_id=? AND scope='EXACT' AND revoked_at IS NULL",
+            { r, _ -> rowGrant(r) }, user
+        ).filter { it.activeAt(Instant.now()) }.map { it.ownerId }.toSet()
+        val members = db.query(
+            """SELECT u.id,u.display_name FROM users u JOIN memberships m ON m.user_id=u.id
+               WHERE m.circle_id=? AND u.id<>? ORDER BY u.display_name""",
+            { r, _ -> Member(r.getObject(1, UUID::class.java), r.getString(2), r.getObject(1, UUID::class.java) in incoming) }, circle.first, user
+        )
+        return Family(circle.first, circle.second, members, activeGrants(user) + activeGrants(user, "EXACT"))
+    }
+
+    private fun activeGrants(owner: UUID, scope: String = "STATUS_ONLY") = db.query(
+        "SELECT * FROM grants WHERE owner_id=? AND scope=? AND revoked_at IS NULL",
+        { r, _ -> rowGrant(r) }, owner, scope
+    ).filter { it.activeAt(Instant.now()) }
+
+    private fun lockOwner(owner: UUID) {
+        db.queryForObject("SELECT id FROM users WHERE id=? FOR UPDATE", UUID::class.java, owner)
+    }
+
+    private fun requireNoCircle(user: UUID) {
+        lockOwner(user)
+        if (isEnrolled(user)) throw ApiException(HttpStatus.CONFLICT, "already_in_circle")
+    }
+
+    private fun isEnrolled(user: UUID) = db.queryForObject(
+        "SELECT COUNT(*) FROM memberships WHERE user_id=?", Int::class.java, user
+    ) > 0
+
+    @Transactional
+    fun pause(owner: UUID) {
+        lockOwner(owner)
+        db.update("UPDATE grants SET revoked_at=?, version=version+1 WHERE owner_id=? AND revoked_at IS NULL",
+            Timestamp.from(Instant.now()), owner)
+    }
+
+    @Transactional
     fun createCircle(ownerId: UUID, name: String): UUID {
+        requireNoCircle(ownerId)
         val id = UUID.randomUUID()
         db.update("INSERT INTO circles(id,owner_id,name) VALUES (?,?,?)", id, ownerId, name)
         db.update("INSERT INTO memberships(circle_id,user_id) VALUES (?,?)", id, ownerId)
@@ -94,7 +145,9 @@ class Store(private val db: JdbcTemplate) {
     }
 
     /** Returns circle id if invite was valid, unused and unexpired; marks it used atomically. */
+    @Transactional
     fun acceptInvite(token: String, userId: UUID): UUID? {
+        requireNoCircle(userId)
         val rows = db.query(
             """SELECT id,circle_id,expires_at,used_at FROM invites WHERE token_digest=?""",
             { r, _ -> Triple(r.getObject("id", UUID::class.java), r.getObject("circle_id", UUID::class.java), r.getTimestamp("expires_at") to r.getTimestamp("used_at")) },
@@ -113,7 +166,13 @@ class Store(private val db: JdbcTemplate) {
         return circleId
     }
 
+    @Transactional
     fun createGrant(circleId: UUID, ownerId: UUID, viewerId: UUID, scope: String, until: Instant?): Grant {
+        lockOwner(ownerId)
+        if (ownerId == viewerId || (until != null && !until.isAfter(Instant.now())))
+            throw ApiException(HttpStatus.BAD_REQUEST, "invalid_grant")
+        if (activeGrants(ownerId, scope).any { it.viewerId == viewerId })
+            throw ApiException(HttpStatus.CONFLICT, "already_sharing")
         val g = Grant(UUID.randomUUID(), circleId, ownerId, viewerId, scope, Instant.now(), until, null, 1)
         db.update(
             """INSERT INTO grants(id,circle_id,owner_id,viewer_id,scope,valid_from,valid_until,version)
@@ -142,7 +201,16 @@ class Store(private val db: JdbcTemplate) {
         r.getInt("version"),
     )
 
-    fun insertEvent(e: StatusEvent): StatusEvent {
+    @Transactional
+    fun insertEvent(e: StatusEvent, expected: Set<UUID>?): StatusEvent {
+        lockOwner(e.subjectId)
+        eventByClientId(e.deviceId, e.clientEventId)?.let { return it }
+        if (expected != null) {
+            val current = activeGrants(e.subjectId)
+            if (expected.isEmpty() || current.map { it.id }.toSet() != expected ||
+                current.any { !it.activeAt(e.observedAt) })
+                throw ApiException(HttpStatus.CONFLICT, "audience_changed")
+        }
         db.update(
             """INSERT INTO status_events(id,client_event_id,device_id,subject_id,kind,place_label,observed_at,received_at)
                VALUES (?,?,?,?,?,?,?,?)""",
@@ -170,20 +238,19 @@ class Store(private val db: JdbcTemplate) {
      * even already-uploaded and queued-then-uploaded events. Membership alone is not enough.
      */
     fun feedFor(viewerId: UUID): List<FeedItem> {
-        val now = Instant.now()
-        val events = db.query(
+        val now = Timestamp.from(Instant.now())
+        return db.query(
             """SELECT e.*, u.display_name AS subject_name FROM status_events e
-               JOIN users u ON u.id=e.subject_id ORDER BY e.observed_at DESC""",
+               JOIN users u ON u.id=e.subject_id
+               WHERE EXISTS (SELECT 1 FROM grants g WHERE g.viewer_id=? AND g.owner_id=e.subject_id
+                 AND g.scope='STATUS_ONLY' AND g.revoked_at IS NULL
+                 AND g.valid_from<=e.observed_at AND g.valid_from<=e.received_at AND g.valid_from<=?
+                 AND (g.valid_until IS NULL OR (g.valid_until>? AND g.valid_until>e.observed_at)))
+               ORDER BY e.observed_at DESC""",
             { r, _ ->
-                rowEvent(r) to r.getString("subject_name")
-            },
+                val e = rowEvent(r)
+                FeedItem(e.subjectId, r.getString("subject_name"), e.kind, e.placeLabel, e.observedAt, e.receivedAt)
+            }, viewerId, now, now
         )
-        val grants = db.query(
-            "SELECT * FROM grants WHERE viewer_id=? AND scope='STATUS_ONLY'",
-            { r, _ -> rowGrant(r) }, viewerId,
-        )
-        return events.filter { (e, _) ->
-            grants.any { g -> g.ownerId == e.subjectId && g.activeAt(e.observedAt) && g.activeAt(now) }
-        }.map { (e, name) -> FeedItem(e.subjectId, name, e.kind, e.placeLabel, e.observedAt, e.receivedAt) }
     }
 }

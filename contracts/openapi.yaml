@@ -3,12 +3,71 @@ info:
   title: WithFam API (Phase 1)
   version: 0.1.0
   description: >
-    Status-only foundation. Authentication is Bearer session token in Phase 1
+    Status and local foreground map foundation. Authentication is Bearer session token in Phase 1
     (test-identity, local only); Firebase Auth ID tokens replace it before staging.
     Check-ins never carry coordinates in this phase.
 servers:
   - url: http://localhost:8080
+  - url: http://127.0.0.1:8081
+security:
+  - bearer: []
 paths:
+  /v1/map:
+    get:
+      summary: Latest authorized pins within the previous 15 minutes
+      responses:
+        '200':
+          description: Array of subject UUID and fix pairs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    subject: { type: string, format: uuid }
+                    fix: { $ref: '#/components/schemas/Fix' }
+  /v1/map/{id}:
+    post:
+      summary: Publish to one active exact grant in the local build
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Fix' }
+      responses:
+        '200': { description: Accepted }
+        '403': { description: Grant unavailable }
+  /v1/family:
+    get:
+      summary: Current circle, other members and active outgoing status grants
+      responses:
+        '200':
+          description: Circle ID and name are null before joining
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  circleId: { type: [string, 'null'], format: uuid }
+                  name: { type: [string, 'null'] }
+                  members:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        sharesLocation: { type: boolean }
+                  grants:
+                    type: array
+                    items: { $ref: '#/components/schemas/Grant' }
+  /v1/pause:
+    post:
+      summary: Revoke all outgoing grants, including access to earlier events
+      responses:
+        '200': { description: Access removed. Resuming requires new grants. }
   /v1/test-sessions:
     post:
       summary: Create/reuse a local test identity session (disabled unless enabled)
@@ -40,7 +99,7 @@ paths:
       responses: { '200': { $ref: '#/components/responses/Circle' }, '400': { $ref: '#/components/responses/Error' } }
   /v1/grants:
     post:
-      summary: Owner grants one viewer STATUS_ONLY visibility (owner derived from session)
+      summary: Grant status or local exact location access to one viewer. Exact requires an expiry within one hour or explicit continuous sharing without an expiry.
       requestBody:
         required: true
         content:
@@ -60,7 +119,7 @@ paths:
         content:
           application/json:
             schema: { $ref: '#/components/schemas/CheckInReq' }
-      responses: { '200': { $ref: '#/components/responses/Event' }, '422': { $ref: '#/components/responses/Error' } }
+      responses: { '200': { $ref: '#/components/responses/Event' }, '409': { $ref: '#/components/responses/Error' }, '422': { $ref: '#/components/responses/Error' } }
   /v1/feed:
     get:
       summary: Status events from subjects who currently grant the caller visibility
@@ -77,8 +136,8 @@ components:
     CircleId: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
   responses:
     Error: { description: error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-    Session: { description: ok, content: { application/json: { schema: { type: object, properties: { userId: { format: uuid }, deviceId: { format: uuid }, token: { type: string } } } } } }
-    Circle: { description: ok, content: { application/json: { schema: { type: object, properties: { circleId: { format: uuid } } } } } }
+    Session: { description: ok, content: { application/json: { schema: { type: object, properties: { userId: { type: string, format: uuid }, deviceId: { type: string, format: uuid }, token: { type: string } } } } } }
+    Circle: { description: ok, content: { application/json: { schema: { type: object, properties: { circleId: { type: string, format: uuid } } } } } }
     Invite: { description: ok, content: { application/json: { schema: { type: object, properties: { inviteToken: { type: string } } } } } }
     Revoked: { description: ok, content: { application/json: { schema: { type: object, properties: { revoked: { type: boolean } } } } } }
     Grant: { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Grant' } } } }
@@ -86,40 +145,69 @@ components:
     Feed: { description: ok, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/FeedItem' } } } } }
     FeedItem: { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/FeedItem' } } } }
   schemas:
+    Fix:
+      type: object
+      required: [lat, lon, accuracy, time]
+      properties:
+        lat: { type: number, minimum: -90, maximum: 90 }
+        lon: { type: number, minimum: -180, maximum: 180 }
+        accuracy: { type: number, minimum: 0.1, maximum: 5000 }
+        time: { type: string, format: date-time }
     Error: { type: object, properties: { error: { type: string } } }
     TestSessionReq: { type: object, required: [email, displayName], properties: { email: { type: string, format: email }, displayName: { type: string } } }
     CircleReq: { type: object, required: [name], properties: { name: { type: string } } }
     GrantReq:
-      type: object, required: [circleId, viewerId, scope]
+      type: object
+      required: [circleId, viewerId, scope]
       properties:
-        circleId: { format: uuid }
-        viewerId: { format: uuid }
-        scope: { type: string, enum: [STATUS_ONLY] }
-        validUntil: { type: string, format: date-time, nullable: true }
+        circleId: { type: string, format: uuid }
+        viewerId: { type: string, format: uuid }
+        scope: { type: string, enum: [STATUS_ONLY, EXACT] }
+        continuous: { type: boolean, default: false }
+        validUntil: { type: [string, 'null'], format: date-time }
     Grant:
       type: object
       properties:
-        id: { format: uuid }, circleId: { format: uuid }, ownerId: { format: uuid }, viewerId: { format: uuid }
-        scope: { type: string }, validFrom: { type: string, format: date-time }, validUntil: { nullable: true, type: string, format: date-time }
-        revokedAt: { nullable: true, type: string, format: date-time }, version: { type: integer }
+        id: { type: string, format: uuid }
+        circleId: { type: string, format: uuid }
+        ownerId: { type: string, format: uuid }
+        viewerId: { type: string, format: uuid }
+        scope: { type: string }
+        validFrom: { type: string, format: date-time }
+        validUntil: { type: [string, 'null'], format: date-time }
+        revokedAt: { type: [string, 'null'], format: date-time }
+        version: { type: integer }
     CheckInReq:
-      type: object, required: [clientEventId, kind, observedAt]
+      type: object
+      required: [clientEventId, kind, observedAt]
       properties:
-        clientEventId: { format: uuid }
+        clientEventId: { type: string, format: uuid }
+        grantIds:
+          description: Android includes the exact approved audience. Returns 409 if it changed.
+          type: array
+          items: { type: string, format: uuid }
         kind: { type: string, enum: [OK] }
         observedAt: { type: string, format: date-time }
         placeLabel: { type: string, maxLength: 80, nullable: true }
-        lat: { type: number, nullable: true, description: "Rejected in Phase 1 for status-only." }
-        lon: { type: number, nullable: true }
+        lat: { type: [number, 'null'], description: "Rejected in Phase 1 for status-only." }
+        lon: { type: [number, 'null'] }
     StatusEvent:
       type: object
       properties:
-        id: { format: uuid }, clientEventId: { format: uuid }, deviceId: { format: uuid }, subjectId: { format: uuid }
-        kind: { type: string }, placeLabel: { nullable: true, type: string }
-        observedAt: { type: string, format: date-time }, receivedAt: { type: string, format: date-time }
+        id: { type: string, format: uuid }
+        clientEventId: { type: string, format: uuid }
+        deviceId: { type: string, format: uuid }
+        subjectId: { type: string, format: uuid }
+        kind: { type: string }
+        placeLabel: { type: [string, 'null'] }
+        observedAt: { type: string, format: date-time }
+        receivedAt: { type: string, format: date-time }
     FeedItem:
       type: object
       properties:
-        subjectId: { format: uuid }, subjectName: { type: string }, kind: { type: string }
-        placeLabel: { nullable: true, type: string }
-        observedAt: { type: string, format: date-time }, receivedAt: { type: string, format: date-time }
+        subjectId: { type: string, format: uuid }
+        subjectName: { type: string }
+        kind: { type: string }
+        placeLabel: { type: [string, 'null'] }
+        observedAt: { type: string, format: date-time }
+        receivedAt: { type: string, format: date-time }

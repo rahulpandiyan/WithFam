@@ -33,4 +33,24 @@ class CheckInControllerTest {
         assertEquals(Delivery.ACCEPTED, c.delivery)
         assertEquals(e.clientEventId, c.lastAccepted?.clientEventId)
     }
+
+    @Test
+    fun `late response cannot restore a paused check-in`() {
+        val c = CheckInController()
+        val event = c.tapImOk()
+        c.pause()
+        c.onAccepted(event.clientEventId)
+        assertEquals(null, c.lastAccepted)
+        assertEquals(null, c.delivery)
+    }
+
+    @Test
+    fun `offline confirmation uses original time and preserves newer pending state`() {
+        val c = CheckInController()
+        val event = c.tapImOk(Instant.EPOCH, setOf(java.util.UUID.randomUUID()))
+        c.tapImOk()
+        c.onAccepted(event.clientEventId)
+        assertEquals(event, c.lastAccepted)
+        assertEquals(Delivery.QUEUED, c.delivery)
+    }
 }

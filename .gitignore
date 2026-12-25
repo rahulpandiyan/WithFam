@@ -7,5 +7,14 @@ local.properties
 *.jks
 *.keystore
 google-services.json
+mappls-conf.txt
+*firebase-adminsdk*.json
+*service-account*.json
+*.a.conf
+*.a.olf
 
 * (Copy).md
+
+.firebase/
+*-debug.log
+firebase-debug.log*
