@@ -31,10 +31,10 @@ internal fun AutoRideSettings(f: Family?,prefs: SharedPreferences) {
     val peers=f?.people.orEmpty()
     val same=approved.isNotEmpty() && approved==peers.map { it.id }.toSet() && f?.id==prefs.getString("autoGroup.$uid",null)
     TravelOption("Automatic ride checks",when {
-        !enabled -> "Trip detection already runs while sharing. Turn this on once to start impact checks on future rides."
-        same -> "Next ride · Unanswered checks notify your approved circle."
-        approved.isNotEmpty() -> "Circle changed. Local checks only. Turn off and on to approve again."
-        else -> "Local checks on future rides. No automatic messages."
+        !enabled -> "Check for possible crashes on future rides while you share your location."
+        same -> "Your circle gets an alert if you don’t respond."
+        approved.isNotEmpty() -> "Your circle changed. Alerts are off. Turn ride checks off and on to choose again."
+        else -> "Only this phone will alert you."
     },enabled) { value ->
         if (value) {notify=false;configure=true}
         else {
@@ -63,14 +63,14 @@ internal fun AutoRideSettings(f: Family?,prefs: SharedPreferences) {
                 enabled=true
                 configure=false
                 LiveLocationService.running?.automaticChanged(true)
-            }) {Text(if(notify) "Enable circle alerts" else "Enable local checks")} },
+            }) {Text(if(notify) "Enable circle alerts" else "Check on this phone only")} },
             dismissButton={ TextButton({configure=false}) {Text("Cancel")} })
     }
-    TravelOption("Share travel labels","Include detailed travel estimates or your chosen ride type with future live pins. Without this, viewers can still estimate movement from shared speed.",share) {
+    TravelOption("Share travel labels","Show how you’re travelling on the map. Your shared speed can still show movement when this is off.",share) {
         share=it
         prefs.edit().putBoolean("shareMode.$uid",it).apply()
     }
-    TravelOption("Learn my ride types","Use motion patterns only after I select a ride type. Encrypted on this phone. No route or raw sensor history. Turning this off erases the learned model.",learn) {
+    TravelOption("Learn my ride types","Learn from ride types you choose. Examples stay on this phone, without your route. Turning this off deletes what WithFam learned.",learn) {
         learn=it
         val edit=prefs.edit().putBoolean("learn.$uid",it)
         if(!it) edit.remove("centers.$uid")
@@ -82,6 +82,6 @@ internal fun AutoRideSettings(f: Family?,prefs: SharedPreferences) {
         TextButton(onClick={
             prefs.edit().remove("centers.$uid").apply()
             LiveLocationService.running?.ride?.forgetTraining()
-        }) {Text("Delete learned model")}
+        }) {Text("Forget my ride types")}
     }
 }

@@ -23,6 +23,12 @@ object LocationPolicy {
     // still reading must not immediately put a silent balanced provider to sleep.
     fun acquiring(now: Long, until: Long, low: Boolean) = !low && now < until
 
+    fun watchdog(period: Long, viewing: Boolean, low: Boolean): Long = when {
+        period<=15000 -> 25000L
+        viewing && !low -> 10000L
+        else -> period+10000L
+    }
+
     fun sampling(motion: MotionState, still: Int, low: Boolean, pending: Boolean,
                  confirming: Boolean, approaching: Boolean, sos: Boolean): Long = when {
         sos -> 10000L
@@ -32,7 +38,7 @@ object LocationPolicy {
         approaching && still < 3 -> 15000L
         motion == MotionState.MOVING_FAST -> 15000L
         pending -> 30000L
-        motion == MotionState.WALKING -> 60000L
+        motion == MotionState.WALKING -> 15000L
         else -> interval(still,false)
     }
 

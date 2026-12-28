@@ -1,30 +1,48 @@
 package app.withfam.mobile
 
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.withfam.mobile.ui.Coral
 import app.withfam.mobile.ui.Ink
+import app.withfam.mobile.ui.WithFamTheme
+import io.github.rabehx.iconsax.Iconsax
+import io.github.rabehx.iconsax.outline.ArrowDown2
+import io.github.rabehx.iconsax.outline.ArrowUp2
+import io.github.rabehx.iconsax.outline.Car
+import io.github.rabehx.iconsax.outline.Routing
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
+import kotlin.math.max
 
 /**
- * Planned Journey local state machine (PRD FR-17, FR-18).
+ * Optional arrival-timer state machine (PRD FR-17, FR-18).
  * Never infers danger or safety from silence; missing evidence is shown as
  * "Arrival not confirmed by <time>".
  */
@@ -80,17 +98,23 @@ object JourneyStore {
 }
 
 private val timeFmt = DateTimeFormatter.ofPattern("h:mm a").withZone(ZoneId.systemDefault())
+private val tripDateFmt = DateTimeFormatter.ofPattern("MMM d · h:mm a").withZone(ZoneId.systemDefault())
+
+private fun formatDistance(meters: Double): String =
+    if (meters < 1000.0) "${meters.toInt()} m"
+    else String.format(Locale.US, "%.1f km", meters / 1000.0)
 
 @Composable
-fun JourneysScreen(m: FamilyModel, onOpenFamily: () -> Unit = {}) {
+fun JourneysScreen(m: FamilyModel, onOpenFamily: () -> Unit = {}, onRideSettings: () -> Unit = {}) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
+    val wfColors = WithFamTheme.colors
     var journey by remember { mutableStateOf(JourneyStore.load(context)) }
     var now by remember { mutableStateOf(Instant.now()) }
-    var destination by rememberSaveable { mutableStateOf("") }
-    var minutes by rememberSaveable { mutableIntStateOf(30) }
     val liveActive = LiveLocationService.active.isNotEmpty()
-    val savedPlaces = m.places
+    val currentTrip = LiveLocationService.currentTrip
+    val savedTrips = remember(context) { AutoTripStore.load(context) }
+    val recentTrips = LiveLocationService.recentTrips.ifEmpty { savedTrips }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -107,207 +131,301 @@ fun JourneysScreen(m: FamilyModel, onOpenFamily: () -> Unit = {}) {
         }
     }
 
-    Text("Journeys", style = MaterialTheme.typography.headlineMedium)
-    Text(
-        "Plan a trip before you leave. If arrival isn’t confirmed by your deadline, WithFam notes it clearly without assuming an emergency.",
-        color = colors.onSurfaceVariant,
-        style = MaterialTheme.typography.bodyMedium,
-    )
+    // 1. Urgent active Ride Check takes top priority.
+    val rideActive = RideGuard.ui.deadline > 0L
+    if (rideActive) RideCard(m)
 
+    // 2. Automatic live trip card when riding/driving, otherwise a rich summary card (never bare text!).
+    if (currentTrip != null) {
+        LiveAutoTripCard(
+            trip = currentTrip,
+            onEnd = { LiveLocationService.running?.finishCurrentTrip() },
+        )
+    }
+    var week by rememberSaveable { mutableStateOf(0) }
+    var selected by rememberSaveable(week) { mutableStateOf<Int?>(null) }
+    val zone = java.time.ZoneId.systemDefault()
+    val today = now.atZone(zone).toLocalDate()
+    val days = reportDays(today, week)
+    val monday = days.first()
+    val daily = reportTrips(recentTrips, days, zone)
+    val distances = daily.map { list -> list.sumOf { it.distanceMeters } }
+    val peak = distances.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
+    val trips = (selected?.let { daily[it] } ?: daily.flatten()).sortedByDescending { it.startedAt }
+    val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMM")
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        CircleTabs(listOf("This week", "Last week"), week) { week = it }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(selected?.let { days[it].format(fmt) } ?: (monday.format(fmt) + " – " + days.last().format(fmt)),
+                    style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                if (trips.isNotEmpty()) Text(formatDistance(trips.sumOf { it.distanceMeters }), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
+            }
+            TextButton(onClick = onRideSettings) { Text("Ride settings",color=colors.onSurface) }
+        }
+        if (daily.any { it.isNotEmpty() }) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(3.dp)) {
+                days.forEachIndexed { i, date ->
+                    val active = selected == i
+                    val day = date.dayOfWeek.getDisplayName(java.time.format.TextStyle.SHORT, Locale.getDefault())
+                    Column(Modifier.weight(1f).clickable(enabled=date<=today, onClickLabel="Show trips for $day") {
+                        selected = if (active) null else i
+                    }.padding(vertical=6.dp), horizontalAlignment=Alignment.CenterHorizontally) {
+                        Box(Modifier.height(76.dp),contentAlignment=Alignment.BottomCenter) {
+                            Box(Modifier.width(20.dp).height((3 + 73 * distances[i] / peak).dp)
+                                .background(when {
+                                    active -> colors.onSurface
+                                    distances[i] == 0.0 -> colors.outlineVariant
+                                    selected != null -> Coral.copy(alpha=.38f)
+                                    else -> Coral
+                                },CircleShape))
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(day, style=MaterialTheme.typography.labelSmall, fontWeight=if(active) FontWeight.Bold else FontWeight.Normal)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+                listOf("Trips" to trips.size.toString(), "Time" to (trips.sumOf { it.durationMinutes }.toString()+" min"),
+                    "Top speed" to (trips.maxOfOrNull { it.peakSpeedKmh }?.let { "$it km/h" } ?: "—")).forEach { (label,value) ->
+                    Column {
+                        Text(value,style=MaterialTheme.typography.titleMedium)
+                        Text(label,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                    }
+                }
+            }
+            HorizontalDivider(color=colors.outlineVariant)
+        }
+        if (trips.isEmpty()) {
+            Text(if(selected!=null) "No trips on this day" else if (week==1) "No saved trips last week" else "No saved trips this week",style=MaterialTheme.typography.titleMedium)
+            Text(if(selected!=null) "Tap the selected day again to see the whole week."
+                else if (week==1) "This report includes only rides saved on this phone."
+                else if (liveActive) "Completed rides will appear here with distance, time and top speed."
+                else "Turn on location sharing to record rides on this phone.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+        } else {
+            Text("Trips saved on this phone",style=MaterialTheme.typography.titleMedium)
+            trips.forEach { trip -> key(trip.id) { AutoTripHistoryCard(trip) } }
+        }
+    }
+
+    // 3. Show late-arrival alerts ONLY when someone is actually overdue (learning stays silent!).
+    LateArrivalsCard(m.lateArrivalAlerts, m.family?.people.orEmpty())
+
+    // 4. Ride check & settings grouped cleanly inside one visual section.
+    if (!rideActive) {
+        RideCard(m)
+    }
+
+    // Legacy active timer banner shown ONLY if an old timer is still running.
     val active = journey
     if (active != null && (active.state == JourneyState.ACTIVE || active.state == JourneyState.OVERDUE)) {
         val isOverdue = active.state == JourneyState.OVERDUE
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.5.dp, if (isOverdue) Color(0xFFB45309) else colors.primary),
-        ) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    if (isOverdue) "Arrival not confirmed by ${timeFmt.format(active.deadlineAt)}"
-                    else "Trip to ${active.destinationLabel}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = if (isOverdue) Color(0xFFB45309) else colors.onSurface,
-                )
-                Text(
-                    "${active.modeLabel} · Started ${timeFmt.format(active.startedAt)} · Expected by ${timeFmt.format(active.deadlineAt)} (+${active.graceMinutes} min grace)",
-                    color = colors.onSurfaceVariant,
-                    fontSize = 13.sp,
-                )
-                Text(
-                    "Note: Local pilot tracking only. Server-side deadline notifications require backend scheduling before public release.",
-                    color = colors.onSurfaceVariant,
-                    fontSize = 12.sp,
-                )
+        val warning = wfColors.statusWarning
+        ModernCard(border = BorderStroke(1.5.dp, if (isOverdue) warning else colors.primary)) {
+            Text(
+                if (isOverdue) "Arrival not confirmed by ${timeFmt.format(active.deadlineAt)}"
+                else "Timer to ${active.destinationLabel}",
+                style = MaterialTheme.typography.titleMedium,
+                color = if (isOverdue) warning else colors.onSurface,
+            )
+            Text(
+                "${active.modeLabel} · Started ${timeFmt.format(active.startedAt)} · Expected by ${timeFmt.format(active.deadlineAt)}",
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = {
                         val done = active.copy(state = JourneyState.ARRIVED)
                         journey = done
                         JourneyStore.save(context, done)
                     },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    border = BorderStroke(1.5.dp, Ink),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                ) {
-                    Text("Confirm arrival", style = MaterialTheme.typography.titleMedium)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = {
-                            val extended = active.copy(
-                                deadlineAt = active.deadlineAt.plusSeconds(15 * 60L),
-                                state = JourneyState.ACTIVE,
-                            )
-                            journey = extended
-                            JourneyStore.save(context, extended)
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("+15 min", color = colors.onSurface)
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            val cancelled = active.copy(state = JourneyState.CANCELLED)
-                            journey = cancelled
-                            JourneyStore.save(context, cancelled)
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Cancel trip", color = colors.error)
-                    }
-                }
+                ) { Text("Arrived", style = MaterialTheme.typography.labelLarge) }
+                OutlinedButton(
+                    onClick = {
+                        val cancelled = active.copy(state = JourneyState.CANCELLED)
+                        journey = cancelled
+                        JourneyStore.save(context, cancelled)
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                ) { Text("Cancel", color = colors.error) }
             }
         }
-    } else {
-        if (active != null) {
-            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-                Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+    }
+
+
+}
+
+@Composable
+private fun TripSummaryTile(value: String, label: String, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(value, style = MaterialTheme.typography.titleSmall)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun LiveAutoTripCard(trip: AutoTrip, onEnd: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val wfColors = WithFamTheme.colors
+    val startLabel = trip.startPlace ?: timeFmt.format(Instant.ofEpochMilli(trip.startedAt))
+    ModernCard(
+        containerColor = wfColors.cardSurface,
+        border = BorderStroke(1.5.dp, Coral),
+        shadowElevation = 3.dp,
+    ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(10.dp)
+                        .background(wfColors.statusLive, CircleShape)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Trip in progress · ${trip.mode}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Surface(
+                    shape = CircleShape,
+                    color = Coral.copy(alpha = 0.16f),
                 ) {
                     Text(
-                        when (active.state) {
-                            JourneyState.ARRIVED -> "Last trip: Confirmed arrived at ${active.destinationLabel}."
-                            JourneyState.CANCELLED -> "Last trip to ${active.destinationLabel} was cancelled."
-                            else -> ""
-                        },
-                        Modifier.weight(1f),
-                        fontSize = 13.sp,
-                        color = colors.onSurfaceVariant,
+                        "${trip.currentSpeedKmh} km/h",
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurface,
                     )
-                    TextButton({
-                        journey = null
-                        JourneyStore.save(context, null)
-                    }) { Text("Clear", color = colors.onSurface) }
                 }
             }
-        }
+            Text(
+                "From $startLabel",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            TripRouteSparkline(
+                points = trip.points,
+                active = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(78.dp)
+                    .background(colors.surfaceContainerLow, RoundedCornerShape(16.dp)),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TripSummaryTile(formatDistance(trip.distanceMeters), "Distance", Modifier.weight(1f))
+                TripSummaryTile("${trip.durationMinutes} min", "Time", Modifier.weight(1f))
+                TripSummaryTile("${trip.peakSpeedKmh} km/h", "Top speed", Modifier.weight(1f))
+            }
+            OutlinedButton(
+                onClick = onEnd,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                shape = CircleShape,
+            ) {
+                Text("End trip", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+            }
+    }
+}
 
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Start a planned journey", style = MaterialTheme.typography.titleMedium)
-                if (savedPlaces.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        savedPlaces.take(3).forEach { p ->
-                            OutlinedButton(
-                                onClick = { destination = p.label },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            ) { Text(p.label, color = colors.onSurface, fontSize = 13.sp) }
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = destination,
-                    onValueChange = { destination = it.take(40) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("Destination (e.g., Home, Office)") },
+@Composable
+private fun AutoTripHistoryCard(trip: AutoTrip) {
+    val colors = MaterialTheme.colorScheme
+    val routeTitle = when {
+        trip.startPlace != null && trip.endPlace != null -> "${trip.startPlace} → ${trip.endPlace}"
+        trip.startPlace != null -> "From ${trip.startPlace}"
+        trip.endPlace != null -> "To ${trip.endPlace}"
+        else -> "${trip.mode} trip"
+    }
+    ModernCard(contentPadding = PaddingValues(14.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TripRouteSparkline(
+                points = trip.points,
+                active = false,
+                modifier = Modifier
+                    .size(width = 76.dp, height = 58.dp)
+                    .background(colors.surfaceContainerLow, RoundedCornerShape(14.dp)),
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(routeTitle, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    tripDateFmt.format(Instant.ofEpochMilli(trip.startedAt)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
                 )
-                Text("Expected travel time", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(15, 30, 45, 60, 120).forEach { mins ->
-                        val selected = minutes == mins
-                        Surface(
-                            onClick = { minutes = mins },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) Coral else colors.background,
-                            contentColor = if (selected) Ink else colors.onSurface,
-                            border = BorderStroke(1.dp, if (selected) Ink else colors.outline.copy(alpha = 0.25f)),
-                        ) {
-                            Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-                                Text(if (mins >= 60) "${mins / 60}h" else "${mins}m", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (liveActive) "Live sharing is on" else "Status-only (no live GPS)",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            if (liveActive) "Controlled by your grants in Family"
-                            else "Manage live sharing in Family if you want route updates",
-                            fontSize = 12.sp,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                    TextButton(onClick = onOpenFamily) {
-                        Text("Family", color = colors.onSurface)
-                    }
-                }
-                Button(
-                    onClick = {
-                        val started = Instant.now()
-                        val created = PlannedJourney(
-                            id = UUID.randomUUID().toString(),
-                            destinationLabel = destination.trim(),
-                            startedAt = started,
-                            deadlineAt = started.plusSeconds(minutes * 60L),
-                            modeLabel = if (liveActive) "Live sharing on" else "Status-only",
-                        )
-                        journey = created
-                        JourneyStore.save(context, created)
-                        m.sendTripStartEvent(created.destinationLabel)
-                        destination = ""
-                    },
-                    enabled = destination.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                    border = BorderStroke(1.5.dp, Ink),
-                    colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                ) {
-                    Text("Start journey", style = MaterialTheme.typography.titleMedium)
-                }
+                Text(
+                    "${trip.mode} · ${formatDistance(trip.distanceMeters)} · ${trip.durationMinutes} min · Top ${trip.peakSpeedKmh} km/h",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
             }
         }
     }
+}
 
-    SavedPlacesCard(m)
-
-    // Recent check-in / check-out activity from circle events (PRD FR-16)
-    if (m.events.isNotEmpty()) {
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Recent check-ins", style = MaterialTheme.typography.titleMedium)
-                m.events.take(8).forEach { ev ->
-                    val label = when (ev.type) {
-                        "ARRIVED" -> "${ev.subjectName} arrived at ${ev.placeLabel}"
-                        "DEPARTED" -> "${ev.subjectName} left ${ev.placeLabel}"
-                        "TRIP_START" -> "${ev.subjectName} started a trip to ${ev.placeLabel}"
-                        "RIDE_CHECK" -> "Unanswered ride check for ${ev.subjectName}"
-                        "RIDE_REPLY" -> "${ev.subjectName} responded to the ride check"
-                        "SOS" -> "SOS from ${ev.subjectName}"
-                        else -> "${ev.subjectName} update"
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, Modifier.weight(1f), fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                        Text(timeFmt.format(ev.observedAt), fontSize = 12.sp, color = colors.onSurfaceVariant)
-                    }
-                }
-            }
+@Composable
+private fun TripRouteSparkline(
+    points: List<Pair<Double, Double>>,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val lineColor = Coral
+    val startColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val endColor = if (active) WithFamTheme.colors.statusLive else MaterialTheme.colorScheme.onSurface
+    Canvas(modifier = modifier.padding(10.dp)) {
+        if (points.size < 2) {
+            drawCircle(endColor, 5.dp.toPx(), center)
+            return@Canvas
         }
+        val minLat = points.minOf { it.first }
+        val maxLat = points.maxOf { it.first }
+        val minLon = points.minOf { it.second }
+        val maxLon = points.maxOf { it.second }
+        val latSpan = max(maxLat - minLat, 0.0004)
+        val lonSpan = max(maxLon - minLon, 0.0004)
+        val pad = 4.dp.toPx()
+        val usableW = (size.width - pad * 2).coerceAtLeast(1f)
+        val usableH = (size.height - pad * 2).coerceAtLeast(1f)
+
+        fun toOffset(pt: Pair<Double, Double>): Offset {
+            val x = pad + ((pt.second - minLon) / lonSpan).toFloat() * usableW
+            val y = pad + (1f - ((pt.first - minLat) / latSpan).toFloat()) * usableH
+            return Offset(x, y)
+        }
+
+        val path = Path()
+        val start = toOffset(points.first())
+        path.moveTo(start.x, start.y)
+        for (i in 1 until points.size) {
+            val p = toOffset(points[i])
+            path.lineTo(p.x, p.y)
+        }
+        drawPath(
+            path = path,
+            color = lineColor,
+            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+        drawCircle(startColor, 3.5.dp.toPx(), start)
+        drawCircle(endColor, 5.dp.toPx(), toOffset(points.last()))
     }
+}
+
+
+internal fun reportDays(today: java.time.LocalDate, weeksAgo: Int): List<java.time.LocalDate> {
+    val monday = today.minusDays(today.dayOfWeek.value - 1L + 7L * weeksAgo)
+    return (0..6).map { monday.plusDays(it.toLong()) }
+}
+
+internal fun reportTrips(trips: List<AutoTrip>, days: List<java.time.LocalDate>, zone: java.time.ZoneId): List<List<AutoTrip>> {
+    val grouped = trips.groupBy { Instant.ofEpochMilli(it.startedAt).atZone(zone).toLocalDate() }
+    return days.map { grouped[it].orEmpty() }
 }

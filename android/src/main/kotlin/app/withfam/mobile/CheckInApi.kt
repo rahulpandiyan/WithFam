@@ -12,13 +12,13 @@ import java.time.Instant
 import java.util.*
 import java.util.concurrent.*
 
-data class Person(val id: String, val name: String, val sharesLocation: Boolean = false, val photo: Blob? = null)
+data class Person(val id: String, val name: String, val sharesLocation: Boolean = false, val photo: Blob? = null, val phone: String? = null)
 data class Permission(val id: UUID, val viewer: String, val until: Instant?, val from: Instant, val battery: Boolean = false)
-data class Family(val id: String?, val name: String?, val people: List<Person>, val grants: List<Permission>, val photo: Blob? = null) {
+data class Family(val id: String?, val name: String?, val people: List<Person>, val grants: List<Permission>, val photo: Blob? = null, val myPhone: String? = null) {
     val audience get() = grants.map { it.id }.toSet()
 }
 data class Pin(val subject: String, val lat: Double, val lon: Double, val accuracy: Double, val time: Instant,
-    val speed: Double? = null, val heading: Double? = null, val battery: Int? = null, val travel: Travel? = null)
+    val speed: Double? = null, val heading: Double? = null, val battery: Int? = null, val travel: Travel? = null, val charging: Boolean? = null)
 data class CirclePlace(
     val id: String,
     val label: String,
@@ -47,6 +47,7 @@ data class CircleEvent(
     val placeId: String,
     val placeLabel: String,
     val observedAt: Instant,
+    val pushAccepted: Boolean=false,
 )
 class ApiFailure(val code: Int) : IOException()
 
@@ -59,6 +60,10 @@ private fun <T> Task<T>.resultOrThrow(): T = try {
         else -> throw IOException(e.cause)
     }
 } catch (e: TimeoutException) { throw IOException(e) }
+
+internal fun locationRetryDelay(attempt: Long, denied: Boolean): Long =
+    if (denied) 60_000L * (1L shl attempt.coerceIn(0L, 3L).toInt())
+    else 5_000L * (attempt.coerceIn(0L, 11L) + 1L)
 
 class CheckInApi {
     companion object {
@@ -96,9 +101,9 @@ class CheckInApi {
                 grants.add(grant)
                 outgoing[grant.id] = peer.id
             }
-            Person(peer.id,peer.getString("name").orEmpty(),shareRef(peer.id,uid).read().permission(uid) != null,peer.getBlob("photo"))
+            Person(peer.id,peer.getString("name").orEmpty(),shareRef(peer.id,uid).read().permission(uid) != null,peer.getBlob("photo"),peer.getString("phone")?.takeIf { it.isNotBlank() })
         }
-        return Family(cid,root.read().getString("name"),people,grants,members.find { it.id == uid }?.getBlob("photo"))
+        return Family(cid,root.read().getString("name"),people,grants,members.find { it.id == uid }?.getBlob("photo"),members.find { it.id == uid }?.getString("phone"))
     }
 
     fun photo(cid: String, bytes: ByteArray?) {
@@ -113,22 +118,35 @@ class CheckInApi {
             if (tx.get(ref).getString("id") != grant.id.toString()) return@runTransaction false
             val remove = !enabled && tx.get(point).contains("battery")
             tx.update(ref,"shareBattery",enabled)
+            if (!enabled) {
+                tx.delete(ref.collection("power").document("latest"))
+                tx.delete(ref.collection("events").document("battery"))
+            }
             if (remove) tx.update(point,"battery",FieldValue.delete())
             true
         }.resultOrThrow().also { if (!it) throw ApiFailure(409) }
     }
 
     // A cache snapshot cannot establish current permission. Fail closed on disconnect.
-    private fun DocumentReference.live() = callbackFlow<DocumentSnapshot?> {
+    private val refreshRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    fun retryUnavailableLocations() { refreshRequests.tryEmit(Unit) }
+
+    private fun DocumentReference.live(wake: kotlinx.coroutines.flow.Flow<Unit> = emptyFlow()) = callbackFlow<DocumentSnapshot?> {
         val listener = addSnapshotListener(MetadataChanges.INCLUDE) { snap, failure ->
             if (failure != null) close(failure)
             else if (snap?.metadata?.hasPendingWrites() != true)
                 trySend(snap?.takeUnless { it.metadata.isFromCache })
         }
         awaitClose { listener.remove() }
-    }.retryWhen { _, attempt ->
+    }.retryWhen { cause, attempt ->
         emit(null)
-        delay(minOf(60000L,5000L*(attempt+1)))
+        // Firestore terminates a listener when the latest fix is outside its read window.
+        // Keep the parent grant listener alive and never substitute cached coordinates.
+        val denied = (cause as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+        if (denied) {
+            withTimeoutOrNull(locationRetryDelay(attempt, true)) { merge(refreshRequests, wake).first() }
+        } else delay(locationRetryDelay(attempt, false))
         true
     }
 
@@ -262,7 +280,7 @@ class CheckInApi {
                 "subjectName" to myName,
                 "type" to type,
                 "placeId" to "",
-                "placeLabel" to placeLabel.take(32),
+                "placeLabel" to placeLabel.take(96),
                 "observedAt" to Date(),
                 "created" to FieldValue.serverTimestamp(),
                 "dispatched" to false,
@@ -293,6 +311,7 @@ class CheckInApi {
                             placeId = d.getString("placeId").orEmpty(),
                             placeLabel = d.getString("placeLabel").orEmpty(),
                             observedAt = observed,
+                            pushAccepted = d.getBoolean("dispatched")==true && (d.getLong("deliveredTokens") ?: 0)>0,
                         )
                     }
                     trySend(items)
@@ -315,17 +334,54 @@ class CheckInApi {
             val remaining = grant.until?.let { it.toEpochMilli() - System.currentTimeMillis() } ?: Long.MAX_VALUE
             withTimeoutOrNull(remaining) {
                 if (!inbound) awaitCancellation()
-                ref.collection("points").document("latest").live().collect { p ->
-                    val time = p?.getDate("time")?.toInstant()
-                    if (p == null || time == null || p.getString("id") != grant.id.toString()) onPin(null)
-                    else onPin(Pin(peer,p.getDouble("lat")!!,p.getDouble("lon")!!,p.getDouble("accuracy")!!,
+                val wake = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+                var powerSeen = false
+                val power = if (grant.battery) ref.collection("power").document("latest").live()
+                    .onEach { update ->
+                        if (update != null) {
+                            if (powerSeen && update.getString("id") == grant.id.toString()) wake.tryEmit(Unit)
+                            powerSeen = true
+                        }
+                    }.onStart { emit(null) }
+                    else flowOf(null)
+                ref.collection("points").document("latest").live(wake).combine(power) { p,status ->
+                    val time=p?.getDate("time")?.toInstant()
+                    val reading=status?.powerFor(grant.id)
+                    if (p==null || time==null || p.getString("id")!=grant.id.toString()) null
+                    else Pin(peer,p.getDouble("lat")!!,p.getDouble("lon")!!,p.getDouble("accuracy")!!,
                         time,p.getDouble("speed"),p.getDouble("heading"),
-                        if (grant.battery) p.getLong("battery")?.toInt() else null,
-                        Travel.entries.firstOrNull { it.name==p.getString("travel") }))
-                }
+                        if (grant.battery) reading?.percent ?: p.getLong("battery")?.toInt() else null,
+                        Travel.entries.firstOrNull { it.name==p.getString("travel") },reading?.charging)
+                }.collect { onPin(it) }
             }
             onGrant(null)
         }
+    }
+
+    private fun DocumentSnapshot.powerFor(id: UUID): SharedPower? {
+        if (getString("id")!=id.toString()) return null
+        return SharedPower(getLong("percent")?.toInt() ?: return null,getBoolean("charging") ?: return null)
+    }
+
+    internal fun sendPower(id: UUID, value: SharedPower) {
+        val viewer=outgoing[id] ?: family().grants.find { it.id==id }?.viewer ?: return
+        val ref=shareRef(uid,viewer)
+        val state=ref.collection("power").document("latest")
+        val alert=ref.collection("events").document("battery")
+        val eventId=UUID.randomUUID().toString()
+        db.runTransaction { tx ->
+            val grant=tx.get(ref).permission(viewer)
+            if (grant?.id!=id || !grant.battery) return@runTransaction false
+            val previous=tx.get(state).powerFor(id)
+            if (previous==value) return@runTransaction false
+            tx.set(state,mapOf("id" to id.toString(),"percent" to value.percent,
+                "charging" to value.charging,"updated" to FieldValue.serverTimestamp()))
+            value.alertAfter(previous)?.let { type ->
+                tx.set(alert,mapOf("eventId" to eventId,"id" to id.toString(),"type" to type,
+                    "created" to FieldValue.serverTimestamp(),"dispatched" to false))
+            }
+            true
+        }.resultOrThrow()
     }
 
     fun upload(id: UUID, point: android.location.Location, battery: Int, travel: Travel? = null) {
@@ -349,27 +405,36 @@ class CheckInApi {
         }.resultOrThrow().also { if (!it) throw ApiFailure(403) }
     }
 
-    private fun enroll(batch: WriteBatch, cid: String, code: String) {
+    fun updatePhone(cid: String, phone: String) {
+        val clean = phone.trim().take(20)
+        circle(cid).collection("members").document(uid)
+            .update("phone", if (clean.isNotEmpty()) clean else FieldValue.delete()).resultOrThrow()
+    }
+
+    private fun enroll(batch: WriteBatch, cid: String, code: String, phone: String? = null) {
         batch.set(profile,mapOf("circle" to cid,"code" to code))
-        batch.set(circle(cid).collection("members").document(uid),
-            mapOf("name" to auth.currentUser?.displayName.orEmpty().take(32).ifBlank { "Family member" }))
+        val doc = mutableMapOf<String, Any>(
+            "name" to auth.currentUser?.displayName.orEmpty().take(32).ifBlank { "Family member" }
+        )
+        phone?.trim()?.take(20)?.takeIf { it.isNotEmpty() }?.let { doc["phone"] = it }
+        batch.set(circle(cid).collection("members").document(uid), doc)
         batch.commit().resultOrThrow()
     }
 
-    fun create(name: String) {
+    fun create(name: String, phone: String? = null) {
         val root = db.collection("wfCircles").document()
-        enroll(db.batch().set(root,mapOf("name" to name,"owner" to uid)), root.id,"")
+        enroll(db.batch().set(root,mapOf("name" to name,"owner" to uid)), root.id,"", phone)
     }
     fun invite(id: String): String {
         val code = UUID.randomUUID().toString()
         db.document("wfInvites/$code").set(mapOf("circle" to id,"created" to FieldValue.serverTimestamp(),"used" to "")).resultOrThrow()
         return code
     }
-    fun join(code: UUID) {
+    fun join(code: UUID, phone: String? = null) {
         val ref = db.document("wfInvites/$code")
         try {
             val cid = ref.read().getString("circle") ?: throw ApiFailure(400)
-            enroll(db.batch().update(ref,"used",uid),cid,code.toString())
+            enroll(db.batch().update(ref,"used",uid),cid,code.toString(), phone)
         } catch (e: ApiFailure) { throw ApiFailure(400) }
     }
     fun share(person: Person, continuous: Boolean): Permission {
@@ -384,6 +449,8 @@ class CheckInApi {
         val batch = db.batch()
         for (g in grants) {
             val ref = shareRef(uid,g.viewer)
+            batch.delete(ref.collection("power").document("latest"))
+            batch.delete(ref.collection("events").document("battery"))
             batch.delete(ref.collection("points").document("latest"))
             batch.delete(ref)
         }

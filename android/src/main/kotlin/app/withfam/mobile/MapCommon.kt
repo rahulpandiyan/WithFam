@@ -13,20 +13,34 @@ import android.location.LocationManager
 import android.location.LocationRequest
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.Path as ComposePath
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -39,8 +53,15 @@ data class FamilyMapState(
     val members: List<Person>,
     val now: Long,
     val granted: Boolean,
-    val requestLocation: () -> Unit,
+    val places: List<CirclePlace> = emptyList(),
 )
+
+internal fun matchCirclePlace(places: List<CirclePlace>, lat: Double, lon: Double): CirclePlace? =
+    places.filter { p ->
+        ArrivalEngine.haversineMeters(lat, lon, p.lat, p.lon) <= p.radiusMeters
+    }.minByOrNull { p ->
+        ArrivalEngine.haversineMeters(lat, lon, p.lat, p.lon)
+    }
 
 @Composable
 fun rememberFamilyMapState(m: FamilyModel): FamilyMapState {
@@ -48,14 +69,14 @@ fun rememberFamilyMapState(m: FamilyModel): FamilyMapState {
     val context = LocalContext.current
     var mine by remember { mutableStateOf<Pin?>(null) }
     var granted by remember { mutableStateOf(false) }
-    val request = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { granted = it.values.any { allowed -> allowed } }
     val tracking = LiveLocationService.active.isNotEmpty()
-    LaunchedEffect(granted, tracking) {
+    // Use the foreground listener only while the sharing service lacks a recent fix.
+    val serviceFix = if (tracking) LiveLocationService.lastFix else null
+    val serviceFresh = serviceFix != null && now - serviceFix.time.toEpochMilli() in -30000L..120000L
+    LaunchedEffect(granted, serviceFresh) {
         (context as LifecycleOwner).lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             granted = context.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            if (!granted || tracking) {
+            if (!granted || serviceFresh) {
                 mine = null
                 return@repeatOnLifecycle
             }
@@ -105,24 +126,31 @@ fun rememberFamilyMapState(m: FamilyModel): FamilyMapState {
             }
         }
     }
-    LaunchedEffect(Unit) { while (true) { delay(5000); now = System.currentTimeMillis() } }
+    // Refresh displayed freshness gently (every 30s) instead of ticking seconds every 5s.
+    LaunchedEffect(Unit) { while (true) { delay(30000); now = System.currentTimeMillis() } }
     val peers = m.family?.people.orEmpty()
     val members = listOf(Person("self", "You", photo = m.family?.photo)) + peers
-    val pins = (listOfNotNull(if (tracking) LiveLocationService.lastFix else mine) + m.pins)
+    // Display local power even without an outgoing grant. This copy stays in the UI.
+    var power by remember(context) { mutableStateOf(BatteryHealth.fromAndroid(context)) }
+    androidx.compose.runtime.DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: android.content.Context, intent: android.content.Intent) {
+                power = BatteryHealth.fromAndroid(ctx)
+            }
+        }
+        context.registerReceiver(receiver, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+    val local = (if (!granted) null else if (serviceFresh) serviceFix else mine ?: serviceFix)
+        ?.copy(battery = power.percent, charging = power.charging)
+    val pins = (listOfNotNull(local) + m.pins)
         .filter { now - it.time.toEpochMilli() < 900000 }
     return FamilyMapState(
         pins = pins,
         members = members,
         now = now,
         granted = granted,
-        requestLocation = {
-            request.launch(
-                arrayOf(
-                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
-                    android.Manifest.permission.ACCESS_FINE_LOCATION,
-                )
-            )
-        },
+        places = m.places,
     )
 }
 
@@ -153,7 +181,11 @@ internal fun movingPin(target: Pin): Pin {
         }
         displayed = target
     }
-    return displayed
+    return displayed.copy(
+        battery = target.battery,
+        charging = target.charging,
+        travel = target.travel,
+    )
 }
 
 /**
@@ -215,11 +247,11 @@ private fun angularDiff(a: Float, b: Float): Float {
     return if (d > 180f) 360f - d else d
 }
 
-/** Keeps accuracy circles clean and unobtrusive (exact ±m figure is always shown on the card). */
+/** Keeps accuracy circles clean, smooth, and visually proper (exact ±m figure is always shown on the card). */
 internal fun displayRingRadiusMeters(accuracyMeters: Double, isSelf: Boolean): Double =
-    if (isSelf) accuracyMeters.coerceIn(6.0, 20.0) else accuracyMeters.coerceIn(6.0, 24.0)
+    if (isSelf) accuracyMeters.coerceIn(24.0, 56.0) else accuracyMeters.coerceIn(26.0, 64.0)
 
-internal fun accuracyRingCoords(lat: Double, lon: Double, radiusMeters: Double, sides: Int = 48): List<Pair<Double, Double>> {
+internal fun accuracyRingCoords(lat: Double, lon: Double, radiusMeters: Double, sides: Int = 72): List<Pair<Double, Double>> {
     val earthRadius = 6378137.0
     val latRad = Math.toRadians(lat)
     val lonRad = Math.toRadians(lon)
@@ -253,16 +285,41 @@ internal fun createAvatarPinBitmap(
     bold: Typeface?,
     regular: Typeface?,
     activity: String? = null,
+    placeLabel: String? = null,
+    charging: Boolean = false,
+    selected: Boolean = false,
 ): Bitmap {
     val dp = { v: Float -> v * density }
-    val outerR = dp(24f)
-    val innerR = dp(20.5f)
-    val pointerH = dp(9f)
-    val shadowPad = dp(8f)
-    val label = if (isStale) "Last known" else activity
-    val badgeH = if (label!=null) dp(20f) else 0f
-    val badgeGap = if (label!=null) dp(2f) else 0f
-    val width = if (label!=null) dp(94f).toInt() else ((outerR + shadowPad) * 2).toInt()
+    val outerR = dp(if (selected) 36f else 26f)
+    val innerR = dp(if (selected) 31.5f else 22.5f)
+    val pointerH = dp(if (selected) 12f else 9f)
+    val shadowPad = dp(if (selected) 10f else 7.5f)
+    val trimmedPlace = placeLabel?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        if (it.length > 16) it.take(15).trimEnd() + "…" else it
+    }
+    val showTravelBadge = !isStale && activity != null && activity != Travel.STILL.badge
+    val showPlaceBadge = trimmedPlace != null
+    val label = when {
+        isStale && trimmedPlace != null -> "$trimmedPlace · Last known"
+        isStale -> "Last known"
+        trimmedPlace != null -> trimmedPlace
+        showTravelBadge -> activity
+        else -> null
+    }
+    val badgeH = if (label != null) dp(if (selected) 23f else 20f) else 0f
+    val badgeGap = if (label != null) dp(if (selected) 3f else 2f) else 0f
+    val subPaint = if (label != null) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = dp(if (selected) 12.5f else 11f)
+            typeface = bold ?: Typeface.DEFAULT
+            textAlign = Paint.Align.CENTER
+        }
+    } else null
+    val pillW = if (label != null && subPaint != null) subPaint.measureText(label) + dp(if (selected) 16f else 13f) else 0f
+    val sideOverflow = if (showTravelBadge || showPlaceBadge) dp(if (selected) 11f else 9f) else 0f
+    val minPinWidth = (outerR + shadowPad + sideOverflow) * 2
+    val width = if (label != null) max(minPinWidth, pillW + dp(10f)).toInt() else minPinWidth.toInt()
     // Keep the tip anchored at the measured coordinate as the label changes.
     val headTop = shadowPad + badgeH + badgeGap
     val cx = width / 2f
@@ -275,24 +332,28 @@ internal fun createAvatarPinBitmap(
 
     val ringColor = when {
         isStale -> if (dark) Color.parseColor("#8D7A8F") else Color.parseColor("#5A4B5C")
-        isSelf -> if (dark) Color.parseColor("#60A5FA") else Color.parseColor("#2563EB")
+        isSelf -> if (dark) Color.parseColor("#8C527D") else Color.parseColor("#46273F")
         else -> Color.parseColor("#FF596A")
     }
 
-    // Teardrop body: colored outer halo + crisp white inner rim + downward pointer tip.
+    // Teardrop body: colored outer halo + crisp white inner rim + softly rounded pointer tip.
+    val tipRadius = dp(if (selected) 4.2f else 3.2f)
+    val baseY = cy + outerR * 0.62f
+    val baseHalfW = dp(if (selected) 13.5f else 10f)
     val pointerPath = Path().apply {
-        moveTo(cx - dp(9.5f), cy + outerR * 0.62f)
-        lineTo(cx, tipY)
-        lineTo(cx + dp(9.5f), cy + outerR * 0.62f)
+        moveTo(cx - baseHalfW, baseY)
+        lineTo(cx - tipRadius, tipY - tipRadius * 1.15f)
+        quadTo(cx, tipY + dp(0.6f), cx + tipRadius, tipY - tipRadius * 1.15f)
+        lineTo(cx + baseHalfW, baseY)
         close()
     }
     val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = if (isStale) ringColor else ringColor
-        setShadowLayer(dp(4.5f), 0f, dp(1.5f), Color.argb(95, 21, 11, 20))
+        setShadowLayer(dp(if (selected) 5.5f else 4.2f), 0f, dp(if (selected) 2f else 1.5f), Color.argb(if (selected) 105 else 90, 21, 11, 20))
     }
     canvas.drawPath(pointerPath, bodyPaint)
     canvas.drawCircle(cx, cy, outerR, bodyPaint)
-    canvas.drawCircle(cx, cy, innerR + dp(1.6f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+    canvas.drawCircle(cx, cy, innerR + dp(if (selected) 2.8f else 2.2f), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
 
     // Photo or colored initial inside the pin head.
     val rawPhoto = person.photo?.toBytes()?.let { bytes ->
@@ -322,7 +383,7 @@ internal fun createAvatarPinBitmap(
         val initial = person.name.trim().take(1).uppercase().ifEmpty { "?" }
         val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = if (!isSelf && !isStale) Color.parseColor("#150B14") else Color.WHITE
-            textSize = dp(17f)
+            textSize = dp(if (selected) 24f else 18f)
             typeface = bold ?: Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.CENTER
         }
@@ -336,37 +397,76 @@ internal fun createAvatarPinBitmap(
         val bx = cx - outerR * 0.72f
         val by = cy + outerR * 0.62f
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (low) Color.parseColor("#DC2626") else Color.WHITE
+            color = if (charging) Color.parseColor("#16804A") else if (low) Color.parseColor("#DC2626") else Color.WHITE
             setShadowLayer(dp(2f), 0f, dp(1f), Color.argb(70, 0, 0, 0))
         }
-        canvas.drawCircle(bx, by, dp(8.5f), pillPaint)
-        val bPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (low) Color.WHITE else Color.parseColor("#231725")
-            style = Paint.Style.STROKE
-            strokeWidth = dp(1.2f)
+        val bScale = if (selected) 1f else 0.78f
+        canvas.drawCircle(bx, by, dp(11.5f * bScale), pillPaint)
+        if (charging) {
+            val bolt=android.graphics.Path().apply {
+                moveTo(bx+dp(2.4f * bScale),by-dp(8f * bScale))
+                lineTo(bx-dp(5.2f * bScale),by+dp(1f * bScale))
+                lineTo(bx,by+dp(1f * bScale))
+                lineTo(bx-dp(2.4f * bScale),by+dp(8f * bScale))
+                lineTo(bx+dp(5.2f * bScale),by-dp(1f * bScale))
+                lineTo(bx,by-dp(1f * bScale))
+                close()
+            }
+            canvas.drawPath(bolt,Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE })
+        } else {
+            val bPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (low) Color.WHITE else Color.parseColor("#231725")
+                style = Paint.Style.STROKE
+                strokeWidth = dp(1.4f * bScale)
+            }
+            val body = RectF(bx - dp(4.2f * bScale), by - dp(5.3f * bScale), bx + dp(4.2f * bScale), by + dp(5.9f * bScale))
+            canvas.drawRoundRect(body, dp(1.4f * bScale), dp(1.4f * bScale), bPaint)
+            // Battery cap
+            canvas.drawRect(bx - dp(1.8f * bScale), by - dp(7.0f * bScale), bx + dp(1.8f * bScale), by - dp(5.3f * bScale),
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bPaint.color })
+            // Charge fill level
+            val fillFrac = (batteryPercent / 100f).coerceIn(0.15f, 1f)
+            val fillTop = body.bottom - dp(1.3f * bScale) - (body.height() - dp(2.6f * bScale)) * fillFrac
+            canvas.drawRect(
+                body.left + dp(1.4f * bScale), fillTop, body.right - dp(1.4f * bScale), body.bottom - dp(1.3f * bScale),
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (low) Color.WHITE else Color.parseColor("#1F9D55") },
+            )
         }
-        val body = RectF(bx - dp(3.2f), by - dp(4.0f), bx + dp(3.2f), by + dp(4.5f))
-        canvas.drawRoundRect(body, dp(1f), dp(1f), bPaint)
-        // Battery cap
-        canvas.drawRect(bx - dp(1.4f), by - dp(5.3f), bx + dp(1.4f), by - dp(4.0f),
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bPaint.color })
-        // Charge fill level
-        val fillFrac = (batteryPercent / 100f).coerceIn(0.15f, 1f)
-        val fillTop = body.bottom - dp(1f) - (body.height() - dp(2f)) * fillFrac
-        canvas.drawRect(
-            body.left + dp(1.1f), fillTop, body.right - dp(1.1f), body.bottom - dp(1f),
-            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (low) Color.WHITE else Color.parseColor("#1F9D55") },
-        )
     }
 
-    if (label!=null) {
-        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    // Place icon badge at top-left rim (Home house / Office building / School cap / Pin)
+    // so location reads directly on the pin without cluttering the map.
+    if (showPlaceBadge && placeLabel != null) {
+        val pScale = if (selected) 1f else 0.86f
+        val pr = dp(12.5f * pScale)
+        val px = cx - outerR * 0.78f
+        val py = cy - outerR * 0.56f
+        val accent = placeBadgeColor(placeLabel, dark)
+        canvas.drawCircle(px, py, pr + dp(1.9f * pScale), Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = dp(11f)
-            typeface = bold ?: Typeface.DEFAULT
-            textAlign = Paint.Align.CENTER
-        }
-        val pillW = subPaint.measureText(label) + dp(10f)
+            setShadowLayer(dp(2.6f), 0f, dp(1f), Color.argb(85, 21, 11, 20))
+        })
+        canvas.drawCircle(px, py, pr, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
+        drawPlaceGlyph(canvas, placeLabel, px, py, pr * 0.62f, Color.WHITE, accent, dp)
+    }
+
+    // Floating travel-mode icon bubble at top-right rim when moving (clear at a glance without reading).
+    if (showTravelBadge && activity != null) {
+        val tScale = if (selected) 1f else 0.84f
+        val tr = dp(12.5f * tScale)
+        val tx = cx + outerR * 0.78f
+        val ty = cy - outerR * 0.56f
+        val bubbleBg = if (isSelf) Color.parseColor("#1E469C") else Color.parseColor("#FF596A")
+        val bubbleFg = if (isSelf) Color.WHITE else Color.parseColor("#150B14")
+        canvas.drawCircle(tx, ty, tr + dp(1.8f * tScale), Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            setShadowLayer(dp(2.5f), 0f, dp(1f), Color.argb(85, 21, 11, 20))
+        })
+        canvas.drawCircle(tx, ty, tr, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bubbleBg })
+        drawTravelIcon(canvas, activity, tx, ty, tr * 0.62f, bubbleFg, dp)
+    }
+
+    if (label != null && subPaint != null) {
         val top = dp(2f)
         val rect = RectF(cx - pillW / 2f, top, cx + pillW / 2f, top + badgeH - dp(1f))
         canvas.drawRoundRect(
@@ -383,14 +483,17 @@ internal fun createAvatarPinBitmap(
 }
 
 /**
- * Renders a smooth Google-Maps-style directional fan beam (60° arc) pointing UP (north = 0°)
- * and centered on the exact GPS coordinate so Mappls/Mapbox can rotate it smoothly in real time
- * with the user's phone compass or GPS heading.
+ * Renders a modern lighthouse-style directional view beam pointing UP (north = 0°)
+ * and centered on the exact GPS coordinate so Mappls/Mapbox rotates it smoothly in real
+ * time with the user's phone compass or GPS heading.
+ * Uses layered ambient glow + luminous inner beam core + subtle distance arc for a soft,
+ * high-craft modern look instead of a flat hard-edged triangle.
  */
 internal fun createHeadingConeBitmap(color: Int, density: Float): Bitmap {
     val dp = { v: Float -> v * density }
-    val radius = dp(68f)
-    val size = (radius * 2f).toInt().coerceAtLeast(1)
+    val radius = dp(104f)
+    val pad = dp(8f)
+    val size = ((radius + pad) * 2f).toInt().coerceAtLeast(1)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val cx = size / 2f
@@ -399,22 +502,678 @@ internal fun createHeadingConeBitmap(color: Int, density: Float): Bitmap {
     val r = Color.red(color)
     val g = Color.green(color)
     val b = Color.blue(color)
-    val shader = RadialGradient(
-        cx,
-        cy,
-        radius,
-        intArrayOf(Color.argb(120, r, g, b), Color.argb(55, r, g, b), Color.argb(0, r, g, b)),
-        floatArrayOf(0f, 0.5f, 1f),
-        Shader.TileMode.CLAMP,
-    )
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.shader = shader
+    val outerRect = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
+
+    // 1. Soft wide ambient outer glow (78° sweep around North = -90°)
+    val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(
+            cx, cy, radius,
+            intArrayOf(
+                Color.argb(110, r, g, b),
+                Color.argb(58, r, g, b),
+                Color.argb(20, r, g, b),
+                Color.argb(0, r, g, b),
+            ),
+            floatArrayOf(0f, 0.35f, 0.72f, 1f),
+            Shader.TileMode.CLAMP,
+        )
         style = Paint.Style.FILL
     }
-    val rect = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
-    // -90° is straight UP (North). Draw a centered 58° cone around North.
-    canvas.drawArc(rect, -119f, 58f, true, paint)
+    canvas.drawArc(outerRect, -129f, 78f, true, outerPaint)
+
+    // 2. Bright focused inner lighthouse beam core (40° sweep)
+    val coreRadius = radius * 0.92f
+    val coreRect = RectF(cx - coreRadius, cy - coreRadius, cx + coreRadius, cy + coreRadius)
+    val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(
+            cx, cy, coreRadius,
+            intArrayOf(
+                Color.argb(165, r, g, b),
+                Color.argb(85, r, g, b),
+                Color.argb(24, r, g, b),
+                Color.argb(0, r, g, b),
+            ),
+            floatArrayOf(0f, 0.30f, 0.68f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        style = Paint.Style.FILL
+    }
+    canvas.drawArc(coreRect, -110f, 40f, true, corePaint)
+
+    // 3. Soft center highlight ray (14° narrow lighthouse center glint)
+    val glintRadius = radius * 0.78f
+    val glintRect = RectF(cx - glintRadius, cy - glintRadius, cx + glintRadius, cy + glintRadius)
+    val glintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(
+            cx, cy, glintRadius,
+            intArrayOf(
+                Color.argb(190, 255, 255, 255),
+                Color.argb(85, r, g, b),
+                Color.argb(0, r, g, b),
+            ),
+            floatArrayOf(0f, 0.25f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        style = Paint.Style.FILL
+    }
+    canvas.drawArc(glintRect, -97f, 14f, true, glintPaint)
+
+    // 4. Delicate radar/range arc at 54% radius so the beam reads clearly at a glance
+    val arcR = radius * 0.54f
+    val arcRect = RectF(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+    val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = Color.argb(72, r, g, b)
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.4f)
+        strokeCap = Paint.Cap.ROUND
+    }
+    canvas.drawArc(arcRect, -122f, 64f, false, arcPaint)
+
+    // 5. Crisp translucent anchor glow right beneath the pin origin
+    val hubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = RadialGradient(
+            cx, cy, dp(16f),
+            intArrayOf(Color.argb(130, r, g, b), Color.argb(0, r, g, b)),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+    }
+    canvas.drawCircle(cx, cy, dp(16f), hubPaint)
     return bitmap
+}
+
+/** Groups members standing at the same place (within [radiusMeters]) into one visual pill. */
+internal fun groupPinsAtSamePlace(pins: List<Pin>, radiusMeters: Double = 55.0): List<List<Pin>> {
+    val groups = mutableListOf<List<Pin>>()
+    val visited = mutableSetOf<String>()
+    for (pin in pins) {
+        if (pin.subject in visited) continue
+        val cluster = pins.filter {
+            it.subject !in visited && ArrivalEngine.haversineMeters(pin.lat, pin.lon, it.lat, it.lon) <= radiusMeters
+        }.sortedWith(compareBy({ it.subject == "self" }, { it.subject }))
+        cluster.forEach { visited.add(it.subject) }
+        groups.add(cluster)
+    }
+    return groups
+}
+
+/**
+ * Renders a Life360-style merged white-rimmed horizontal capsule containing 2+ avatars
+ * standing at the same location (e.g. `(P | Y)` at Office), anchored by a single soft
+ * rounded pointer tip centered on the exact GPS coordinate.
+ */
+internal fun createGroupPinBitmap(
+    group: List<Pair<Pin, Person>>,
+    dark: Boolean,
+    density: Float,
+    bold: Typeface?,
+    placeLabel: String? = null,
+    anyStale: Boolean = false,
+): Bitmap {
+    val dp = { v: Float -> v * density }
+    val avatarR = dp(23f)
+    val rim = dp(2.8f)
+    val step = dp(34f)
+    val shown = group.take(4)
+    val extraCount = (group.size - shown.size).coerceAtLeast(0)
+    val count = shown.size + if (extraCount > 0) 1 else 0
+    val capsuleH = (avatarR + rim) * 2
+    val capsuleW = capsuleH + (count - 1) * step
+    val shadowPad = dp(12f)
+    val pointerH = dp(10.5f)
+    val trimmedPlace = placeLabel?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        if (it.length > 16) it.take(15).trimEnd() + "…" else it
+    }
+    val label = when {
+        anyStale && trimmedPlace != null -> "$trimmedPlace · Last known"
+        trimmedPlace != null -> trimmedPlace
+        anyStale -> "Last known"
+        else -> null
+    }
+    val badgeH = if (label != null) dp(21f) else 0f
+    val badgeGap = if (label != null) dp(3f) else 0f
+    val subPaint = if (label != null) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = dp(11.5f)
+            typeface = bold ?: Typeface.DEFAULT
+            textAlign = Paint.Align.CENTER
+        }
+    } else null
+    val pillW = if (label != null && subPaint != null) subPaint.measureText(label) + dp(14f) else 0f
+    val width = max(capsuleW + shadowPad * 2, pillW + dp(10f)).toInt().coerceAtLeast(1)
+    val headTop = shadowPad + badgeH + badgeGap
+    val cy = headTop + capsuleH / 2f
+    val tipY = headTop + capsuleH + pointerH - dp(2f)
+    val height = (tipY + dp(2f)).toInt().coerceAtLeast(1)
+    val cx = width / 2f
+
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+
+    // White capsule body + single softly rounded pointer tip at bottom-center.
+    val capsuleBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (dark) Color.parseColor("#2A2131") else Color.WHITE
+        setShadowLayer(dp(5f), 0f, dp(2f), Color.argb(90, 21, 11, 20))
+    }
+    val tipRadius = dp(3.8f)
+    val baseHalfW = dp(11.5f)
+    val baseY = headTop + capsuleH - dp(6f)
+    val pointer = Path().apply {
+        moveTo(cx - baseHalfW, baseY)
+        lineTo(cx - tipRadius, tipY - tipRadius * 1.15f)
+        quadTo(cx, tipY + dp(0.5f), cx + tipRadius, tipY - tipRadius * 1.15f)
+        lineTo(cx + baseHalfW, baseY)
+        close()
+    }
+    val capsuleRect = RectF(cx - capsuleW / 2f, headTop, cx + capsuleW / 2f, headTop + capsuleH)
+    canvas.drawPath(pointer, capsuleBg)
+    canvas.drawRoundRect(capsuleRect, capsuleH / 2f, capsuleH / 2f, capsuleBg)
+
+    // Draw overlapping circular avatars inside the white capsule.
+    val startX = capsuleRect.left + avatarR + rim
+    val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (dark) Color.parseColor("#2A2131") else Color.WHITE
+    }
+    shown.forEachIndexed { idx, (pin, person) ->
+        val acx = startX + idx * step
+        val isSelf = pin.subject == "self"
+        val isStale = pin.time.toEpochMilli() < System.currentTimeMillis() - 120000
+        val fillColor = when {
+            isStale -> if (dark) Color.parseColor("#8D7A8F") else Color.parseColor("#5A4B5C")
+            isSelf -> if (dark) Color.parseColor("#8C527D") else Color.parseColor("#46273F")
+            else -> Color.parseColor("#FF596A")
+        }
+        canvas.drawCircle(acx, cy, avatarR + dp(2.0f), dividerPaint)
+        val rawPhoto = person.photo?.toBytes()?.let { bytes ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }
+        if (rawPhoto != null) {
+            val clip = Path().apply { addCircle(acx, cy, avatarR, Path.Direction.CW) }
+            canvas.save()
+            canvas.clipPath(clip)
+            val sz = min(rawPhoto.width, rawPhoto.height)
+            val sx = (rawPhoto.width - sz) / 2
+            val sy = (rawPhoto.height - sz) / 2
+            canvas.drawBitmap(
+                rawPhoto,
+                Rect(sx, sy, sx + sz, sy + sz),
+                RectF(acx - avatarR, cy - avatarR, acx + avatarR, cy + avatarR),
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG),
+            )
+            canvas.restore()
+        } else {
+            canvas.drawCircle(acx, cy, avatarR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor })
+            val initial = person.name.trim().take(1).uppercase().ifEmpty { "?" }
+            val tPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (!isSelf && !isStale) Color.parseColor("#150B14") else Color.WHITE
+                textSize = dp(17f)
+                typeface = bold ?: Typeface.DEFAULT_BOLD
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = tPaint.fontMetrics
+            canvas.drawText(initial, acx, cy - (fm.ascent + fm.descent) / 2f, tPaint)
+        }
+    }
+    if (extraCount > 0) {
+        val acx = startX + shown.size * step
+        canvas.drawCircle(acx, cy, avatarR + dp(2.0f), dividerPaint)
+        canvas.drawCircle(acx, cy, avatarR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#231725") })
+        val tPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = dp(14f)
+            typeface = bold ?: Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = tPaint.fontMetrics
+        canvas.drawText("+$extraCount", acx, cy - (fm.ascent + fm.descent) / 2f, tPaint)
+    }
+
+    // Draw the saved-place icon right on the top-right rim of the merged capsule (like Life360).
+    if (trimmedPlace != null && placeLabel != null) {
+        val pr = dp(12.5f)
+        val px = capsuleRect.right - dp(2f)
+        val py = capsuleRect.top + dp(5f)
+        val accent = placeBadgeColor(placeLabel, dark)
+        canvas.drawCircle(px, py, pr + dp(1.9f), Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            setShadowLayer(dp(2.6f), 0f, dp(1f), Color.argb(85, 21, 11, 20))
+        })
+        canvas.drawCircle(px, py, pr, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
+        drawPlaceGlyph(canvas, placeLabel, px, py, pr * 0.62f, Color.WHITE, accent, dp)
+    }
+
+    if (label != null && subPaint != null) {
+        val top = dp(2f)
+        val rect = RectF(cx - pillW / 2f, top, cx + pillW / 2f, top + badgeH - dp(1f))
+        canvas.drawRoundRect(
+            rect,
+            rect.height() / 2f,
+            rect.height() / 2f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor(if (anyStale) "#524554" else "#842443")
+            },
+        )
+        val fm = subPaint.fontMetrics
+        canvas.drawText(label, cx, rect.centerY() - (fm.ascent + fm.descent) / 2f, subPaint)
+    }
+
+    return bitmap
+}
+
+private fun placeKind(label: String): String = when (label.trim().lowercase()) {
+    "home", "house" -> "home"
+    "office", "work" -> "office"
+    "college", "school", "university" -> "school"
+    else -> "other"
+}
+
+private fun placeBadgeColor(label: String, dark: Boolean): Int = when (placeKind(label)) {
+    "home" -> if (dark) Color.parseColor("#E04659") else Color.parseColor("#D6384B")
+    "office" -> if (dark) Color.parseColor("#2563EB") else Color.parseColor("#1D4ED8")
+    "school" -> if (dark) Color.parseColor("#D97706") else Color.parseColor("#B45309")
+    else -> if (dark) Color.parseColor("#7C3AED") else Color.parseColor("#6D28D9")
+}
+
+/** Draws a crisp universal House / Office Building / School Cap / Pin glyph inside a pin badge. */
+private fun drawPlaceGlyph(
+    canvas: Canvas,
+    label: String,
+    cx: Float,
+    cy: Float,
+    s: Float,
+    fg: Int,
+    cutout: Int,
+    dp: (Float) -> Float,
+) {
+    val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = fg
+        style = Paint.Style.FILL
+    }
+    val iconStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = fg
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.5f)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = cutout }
+    when (placeKind(label)) {
+        "home" -> {
+            val roof = Path().apply {
+                moveTo(cx, cy - s * 0.95f)
+                lineTo(cx - s * 1.0f, cy - s * 0.02f)
+                lineTo(cx + s * 1.0f, cy - s * 0.02f)
+                close()
+            }
+            canvas.drawPath(roof, iconPaint)
+            canvas.drawRoundRect(
+                RectF(cx - s * 0.72f, cy - s * 0.08f, cx + s * 0.72f, cy + s * 0.85f),
+                dp(1.2f), dp(1.2f), iconPaint,
+            )
+            canvas.drawRoundRect(
+                RectF(cx - s * 0.22f, cy + s * 0.26f, cx + s * 0.22f, cy + s * 0.86f),
+                dp(0.8f), dp(0.8f), cutPaint,
+            )
+        }
+        "office" -> {
+            canvas.drawRoundRect(
+                RectF(cx - s * 0.68f, cy - s * 0.88f, cx + s * 0.68f, cy + s * 0.86f),
+                dp(1.4f), dp(1.4f), iconPaint,
+            )
+            for (row in 0..1) {
+                for (col in -1..1 step 2) {
+                    val wx = cx + col * s * 0.30f
+                    val wy = cy - s * 0.35f + row * s * 0.45f
+                    canvas.drawRoundRect(
+                        RectF(wx - s * 0.14f, wy - s * 0.14f, wx + s * 0.14f, wy + s * 0.14f),
+                        dp(0.6f), dp(0.6f), cutPaint,
+                    )
+                }
+            }
+            canvas.drawRect(cx - s * 0.16f, cy + s * 0.42f, cx + s * 0.16f, cy + s * 0.87f, cutPaint)
+        }
+        "school" -> {
+            val cap = Path().apply {
+                moveTo(cx, cy - s * 0.72f)
+                lineTo(cx + s * 1.02f, cy - s * 0.16f)
+                lineTo(cx, cy + s * 0.38f)
+                lineTo(cx - s * 1.02f, cy - s * 0.16f)
+                close()
+            }
+            canvas.drawPath(cap, iconPaint)
+            canvas.drawArc(
+                RectF(cx - s * 0.56f, cy - s * 0.05f, cx + s * 0.56f, cy + s * 0.78f),
+                12f, 156f, false, iconStroke,
+            )
+            canvas.drawLine(cx + s * 0.90f, cy - s * 0.12f, cx + s * 0.90f, cy + s * 0.58f, iconStroke)
+            canvas.drawCircle(cx + s * 0.90f, cy + s * 0.62f, dp(1.3f), iconPaint)
+        }
+        else -> {
+            canvas.drawCircle(cx, cy - s * 0.22f, s * 0.56f, iconPaint)
+            val tail = Path().apply {
+                moveTo(cx - s * 0.44f, cy - s * 0.02f)
+                lineTo(cx, cy + s * 0.92f)
+                lineTo(cx + s * 0.44f, cy - s * 0.02f)
+                close()
+            }
+            canvas.drawPath(tail, iconPaint)
+            canvas.drawCircle(cx, cy - s * 0.22f, s * 0.22f, cutPaint)
+        }
+    }
+}
+
+/** Draws a crisp universal travel-mode glyph inside the floating pin badge. */
+private fun drawTravelIcon(
+    canvas: Canvas,
+    activity: String,
+    cx: Float,
+    cy: Float,
+    r: Float,
+    fg: Int,
+    dp: (Float) -> Float,
+) {
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fg; style = Paint.Style.FILL }
+    val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = fg
+        style = Paint.Style.STROKE
+        strokeWidth = dp(1.5f)
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    when (activity) {
+        Travel.WALK.badge, Travel.RUN.badge -> {
+            // Head + torso + stride legs
+            canvas.drawCircle(cx + r * 0.12f, cy - r * 0.62f, r * 0.24f, fill)
+            canvas.drawLine(cx + r * 0.06f, cy - r * 0.36f, cx - r * 0.06f, cy + r * 0.22f, stroke)
+            canvas.drawLine(cx - r * 0.06f, cy + r * 0.22f, cx - r * 0.46f, cy + r * 0.80f, stroke)
+            canvas.drawLine(cx - r * 0.06f, cy + r * 0.22f, cx + r * 0.42f, cy + r * 0.80f, stroke)
+            canvas.drawLine(cx + r * 0.04f, cy - r * 0.18f, cx + r * 0.50f, cy + r * 0.06f, stroke)
+            canvas.drawLine(cx + r * 0.04f, cy - r * 0.18f, cx - r * 0.42f, cy + r * 0.10f, stroke)
+        }
+        Travel.CYCLE.badge, Travel.MOTO.badge -> {
+            // Two wheels + frame
+            canvas.drawCircle(cx - r * 0.52f, cy + r * 0.34f, r * 0.32f, stroke)
+            canvas.drawCircle(cx + r * 0.52f, cy + r * 0.34f, r * 0.32f, stroke)
+            canvas.drawLine(cx - r * 0.52f, cy + r * 0.34f, cx - r * 0.05f, cy - r * 0.18f, stroke)
+            canvas.drawLine(cx - r * 0.05f, cy - r * 0.18f, cx + r * 0.40f, cy + r * 0.18f, stroke)
+            canvas.drawLine(cx + r * 0.32f, cy - r * 0.38f, cx + r * 0.52f, cy + r * 0.34f, stroke)
+        }
+        Travel.BUS.badge, Travel.RAIL.badge -> {
+            canvas.drawRoundRect(RectF(cx - r * 0.62f, cy - r * 0.72f, cx + r * 0.62f, cy + r * 0.58f), dp(2f), dp(2f), stroke)
+            canvas.drawLine(cx - r * 0.62f, cy - r * 0.06f, cx + r * 0.62f, cy - r * 0.06f, stroke)
+            canvas.drawCircle(cx - r * 0.32f, cy + r * 0.30f, r * 0.12f, fill)
+            canvas.drawCircle(cx + r * 0.32f, cy + r * 0.30f, r * 0.12f, fill)
+            canvas.drawLine(cx - r * 0.38f, cy + r * 0.58f, cx - r * 0.52f, cy + r * 0.84f, stroke)
+            canvas.drawLine(cx + r * 0.38f, cy + r * 0.58f, cx + r * 0.52f, cy + r * 0.84f, stroke)
+        }
+        Travel.CAR.badge, Travel.AUTO.badge, Travel.RIDE.badge -> {
+            val body = RectF(cx - r * 0.82f, cy - r * 0.06f, cx + r * 0.82f, cy + r * 0.46f)
+            canvas.drawRoundRect(body, dp(2f), dp(2f), fill)
+            val roof = Path().apply {
+                moveTo(cx - r * 0.56f, cy - r * 0.04f)
+                lineTo(cx - r * 0.34f, cy - r * 0.58f)
+                lineTo(cx + r * 0.34f, cy - r * 0.58f)
+                lineTo(cx + r * 0.56f, cy - r * 0.04f)
+                close()
+            }
+            canvas.drawPath(roof, fill)
+            canvas.drawCircle(cx - r * 0.46f, cy + r * 0.50f, r * 0.22f, fill)
+            canvas.drawCircle(cx + r * 0.46f, cy + r * 0.50f, r * 0.22f, fill)
+        }
+        else -> {
+            // Directional arrow for generic moving state
+            val arrow = Path().apply {
+                moveTo(cx + r * 0.65f, cy)
+                lineTo(cx - r * 0.45f, cy - r * 0.55f)
+                lineTo(cx - r * 0.18f, cy)
+                lineTo(cx - r * 0.45f, cy + r * 0.55f)
+                close()
+            }
+            canvas.drawPath(arrow, fill)
+        }
+    }
+}
+
+/**
+ * Separates members into the local group to frame on the map (default 25 km radius
+ * seeded from "self" when present, otherwise the densest pin) and far-away members
+ * that stay docked as clickable edge bubbles so one inter-city traveler never zooms
+ * the map out to an unreadable country view.
+ */
+internal fun clusterLocalPins(
+    pins: List<Pin>,
+    maxRadiusMeters: Double = 25_000.0,
+): Pair<List<Pin>, List<Pin>> {
+    if (pins.size <= 2) {
+        if (pins.size == 2 && ArrivalEngine.haversineMeters(pins[0].lat, pins[0].lon, pins[1].lat, pins[1].lon) > maxRadiusMeters) {
+            val anchor = pins.firstOrNull { it.subject == "self" } ?: pins.first()
+            return listOf(anchor) to pins.filterNot { it.subject == anchor.subject }
+        }
+        return pins to emptyList()
+    }
+    val anchor = pins.firstOrNull { it.subject == "self" }
+        ?: pins.maxByOrNull { p -> pins.count { ArrivalEngine.haversineMeters(p.lat, p.lon, it.lat, it.lon) <= maxRadiusMeters } }
+        ?: return pins to emptyList()
+    val local = pins.filter { ArrivalEngine.haversineMeters(anchor.lat, anchor.lon, it.lat, it.lon) <= maxRadiusMeters }
+    val far = pins.filterNot { it in local }
+    return local to far
+}
+
+/**
+ * Fans out pins that would sit nearly on top of each other visually (e.g., two family
+ * members at the same Home/Office) using a zoom-aware display-only horizontal offset
+ * (~44 dp on screen at overview zoom, ~56 dp when zoomed in) so every face stays clearly
+ * visible and individually tappable at EVERY zoom level. Never mutates real coordinates
+ * used for distance, Geocoder, or Google Maps directions.
+ */
+internal fun fanOutOverlappingPins(
+    pins: List<Pin>,
+    spreadMeters: Double? = null,
+    cameraZoom: Double = 15.0,
+    spreadDp: Double = 46.0,
+): Map<String, Pair<Double, Double>> {
+    val result = mutableMapOf<String, Pair<Double, Double>>()
+    val visited = mutableSetOf<String>()
+    for (pin in pins) {
+        if (pin.subject in visited) continue
+        val cosLat = cos(Math.toRadians(pin.lat)).coerceAtLeast(0.2)
+        val metersPerDp = 156_543.03392 * cosLat / 2.0.pow(cameraZoom.coerceIn(1.0, 21.0))
+        val effectiveSpread = spreadMeters ?: (spreadDp * metersPerDp)
+        val hitRadius = max(35.0, effectiveSpread * 0.9)
+        val group = pins.filter {
+            it.subject !in visited && ArrivalEngine.haversineMeters(pin.lat, pin.lon, it.lat, it.lon) < hitRadius
+        }
+        group.forEach { visited.add(it.subject) }
+        if (group.size <= 1) {
+            result[pin.subject] = pin.lat to pin.lon
+        } else {
+            val sorted = group.sortedBy { it.subject }
+            val mid = (sorted.size - 1) / 2.0
+            sorted.forEachIndexed { idx, p ->
+                val dxMeters = (idx - mid) * effectiveSpread
+                val dLon = (dxMeters / (111_320.0 * cosLat))
+                result[p.subject] = p.lat to (p.lon + dLon)
+            }
+        }
+    }
+    return result
+}
+
+/** Screen-clamped Life360-style indicator for a family member currently off-screen. */
+internal data class OffScreenPin(
+    val person: Person,
+    val isSelf: Boolean,
+    val isStale: Boolean,
+    val xPx: Float,
+    val yPx: Float,
+    val angleDeg: Float,
+    val distanceLabel: String?,
+)
+
+internal fun computeEdgeIndicators(
+    pins: List<Pin>,
+    members: List<Person>,
+    now: Long,
+    viewWidth: Float,
+    viewHeight: Float,
+    topSafePx: Float,
+    bottomSafePx: Float,
+    sideMarginPx: Float,
+    minSpacingPx: Float,
+    project: (Pin) -> Pair<Float, Float>?,
+): List<OffScreenPin> {
+    if (viewWidth <= sideMarginPx * 2 || viewHeight <= topSafePx + bottomSafePx + 20f) return emptyList()
+    val left = sideMarginPx
+    val right = viewWidth - sideMarginPx
+    val top = topSafePx
+    val bottom = viewHeight - bottomSafePx
+    val cx = (left + right) / 2f
+    val cy = (top + bottom) / 2f
+    val halfW = (right - left) / 2f
+    val halfH = (bottom - top) / 2f
+    val selfPin = pins.firstOrNull { it.subject == "self" }
+
+    val items = mutableListOf<OffScreenPin>()
+    for (pin in pins) {
+        val person = members.find { it.id == pin.subject } ?: continue
+        val (sx, sy) = project(pin) ?: continue
+        // Already comfortably visible on screen — keep normal full pin only.
+        if (sx in 0f..viewWidth && sy in (topSafePx - sideMarginPx)..(viewHeight - bottomSafePx + sideMarginPx * 0.6f)) {
+            continue
+        }
+        val dx = sx - cx
+        val dy = sy - cy
+        if (abs(dx) < 0.01f && abs(dy) < 0.01f) continue
+        val scaleX = if (abs(dx) > 0.01f) halfW / abs(dx) else Float.MAX_VALUE
+        val scaleY = if (abs(dy) > 0.01f) halfH / abs(dy) else Float.MAX_VALUE
+        val t = min(scaleX, scaleY)
+        val clampedX = (cx + dx * t).coerceIn(left, right)
+        val clampedY = (cy + dy * t).coerceIn(top, bottom)
+        val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+        val stale = now - pin.time.toEpochMilli() > 120000
+        val distLabel = if (pin.subject != "self" && selfPin != null) {
+            val meters = separation(selfPin, pin)
+            if (meters >= 1000f) "${String.format(java.util.Locale.US, if (meters >= 100000f) "%.0f" else "%.1f", meters / 1000f)} km"
+            else "${meters.roundToInt()} m"
+        } else null
+        items.add(OffScreenPin(person, pin.subject == "self", stale, clampedX, clampedY, angleDeg, distLabel))
+    }
+
+    // Light collision separation so multiple far-away members stack cleanly along the same edge.
+    for (i in 1 until items.size) {
+        var cur = items[i]
+        for (j in 0 until i) {
+            val other = items[j]
+            val d = hypot(cur.xPx - other.xPx, cur.yPx - other.yPx)
+            if (d < minSpacingPx) {
+                val onSideEdge = abs(cur.xPx - left) < 4f || abs(cur.xPx - right) < 4f
+                cur = if (onSideEdge) {
+                    val ny = (other.yPx + minSpacingPx).coerceIn(top, bottom)
+                    cur.copy(yPx = ny)
+                } else {
+                    val nx = (other.xPx + minSpacingPx).coerceIn(left, right)
+                    cur.copy(xPx = nx)
+                }
+            }
+        }
+        items[i] = cur
+    }
+    return items
+}
+
+@Composable
+internal fun EdgeMemberBubbles(
+    items: List<OffScreenPin>,
+    dark: Boolean,
+    density: Float,
+    onTap: (String) -> Unit,
+) {
+    val bubbleSize = 52.dp
+    val ringSize = 68.dp
+    val halfPx = (ringSize.value * density) / 2f
+    items.forEach { item ->
+        val ringColor = when {
+            item.isStale -> if (dark) ComposeColor(0xFF8D7A8F) else ComposeColor(0xFF5A4B5C)
+            item.isSelf -> if (dark) ComposeColor(0xFF8C527D) else ComposeColor(0xFF46273F)
+            else -> ComposeColor(0xFFFF596A)
+        }
+        val photo = remember(item.person.photo) {
+            item.person.photo?.toBytes()?.let { bytes ->
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }
+        }
+        Box(
+            modifier = Modifier
+                .size(ringSize)
+                .offset {
+                    IntOffset(
+                        x = (item.xPx - halfPx).roundToInt(),
+                        y = (item.yPx - halfPx).roundToInt(),
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            // Directional pointer chevron hugging the avatar edge toward the member's true bearing.
+            Canvas(Modifier.size(ringSize)) {
+                rotate(degrees = item.angleDeg) {
+                    val w = size.width
+                    val cy = size.height / 2f
+                    val path = ComposePath().apply {
+                        moveTo(w - 1.dp.toPx(), cy)
+                        lineTo(w - 10.dp.toPx(), cy - 6.dp.toPx())
+                        lineTo(w - 10.dp.toPx(), cy + 6.dp.toPx())
+                        close()
+                    }
+                    drawPath(path, ringColor)
+                }
+            }
+            Surface(
+                onClick = { onTap(item.person.id) },
+                shape = CircleShape,
+                color = ComposeColor.White,
+                border = BorderStroke(2.5.dp, ringColor),
+                shadowElevation = 6.dp,
+                modifier = Modifier.size(bubbleSize),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(2.dp)
+                        .clip(CircleShape)
+                        .background(ringColor),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (photo != null) {
+                        Image(photo, item.person.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    } else {
+                        Text(
+                            item.person.name.trim().take(1).uppercase().ifEmpty { "?" },
+                            color = if (!item.isSelf && !item.isStale) ComposeColor(0xFF150B14) else ComposeColor.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                        )
+                    }
+                }
+            }
+            item.distanceLabel?.let { dist ->
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (item.isStale) ComposeColor(0xFF524554) else ComposeColor(0xFF150B14),
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.align(Alignment.BottomCenter).offset(y = 3.dp),
+                ) {
+                    Text(
+                        dist,
+                        color = ComposeColor.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

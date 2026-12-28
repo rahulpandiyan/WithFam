@@ -80,4 +80,37 @@ class ArrivalEngineTest {
             assertNull(engine.evaluate(sample(20000)))
         }
     }
+    @Test fun movingExitNeedsConfirmedInsideAndOutwardProgress() {
+        val engine=ArrivalEngine(home.copy(fastArrival=true))
+        assertNull(engine.evaluate(sample(1000)))
+        assertNull(engine.evaluate(sample(11000)))
+        assertEquals(PlaceTransitionType.ARRIVED,engine.evaluate(sample(21000))?.type)
+        fun outside(t: Long, offset: Double)=sample(t).copy(lat=home.lat+offset,speedMps=5.0)
+        assertNull(engine.evaluate(outside(60000,.0015)))
+        assertTrue(engine.confirmingExit)
+        assertNull(engine.evaluate(outside(70000,.0015)))
+        assertEquals(PlaceTransitionType.DEPARTED,engine.evaluate(outside(75000,.002))?.type)
+        assertNull(engine.evaluate(outside(85000,.0025)))
+        assertFalse(engine.confirmingExit)
+    }
+    @Test fun neuralPredictionsCannotOverrideStopsOrSpecificForestModes() {
+        assertNull(TransportFusion.combine(0.0,Travel.RIDE,Travel.CAR))
+        assertNull(TransportFusion.combine(1.5,null,Travel.CAR))
+        assertEquals(Travel.CYCLE,TransportFusion.combine(7.0,Travel.CYCLE,Travel.CAR))
+        assertEquals(Travel.CAR,TransportFusion.combine(9.0,Travel.RIDE,Travel.CAR))
+        assertNull(TransportFusion.classify(FloatArray(9){.1f}))
+        assertEquals(Travel.CYCLE,TransportFusion.classify(FloatArray(9){if (it==4) 1f else 0f}))
+    }
+    @Test fun recentConfirmedVisitDoesNotRepeatAfterServiceRestart() {
+        val engine=ArrivalEngine(home.copy(fastArrival=true),recentlyInside=true)
+        for (t in 1L..12L) assertNull(engine.evaluate(sample(t*10000)))
+        assertEquals(PlacePresence.INSIDE,engine.presence)
+    }
+    @Test fun rejectFrozenSensorsAndUnvalidatedTransitModes() {
+        val samples=Array(3) { DoubleArray(500){ it/500.0 } }
+        assertTrue(TransportFusion.usable(samples))
+        samples[2].fill(0.0)
+        assertFalse(TransportFusion.usable(samples))
+        assertNull(TransportFusion.classify(FloatArray(9){ if (it==7) 1f else 0f }))
+    }
 }

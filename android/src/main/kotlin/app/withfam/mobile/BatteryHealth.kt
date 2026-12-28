@@ -88,3 +88,24 @@ object BatteryHealth {
         BatteryBand.UNKNOWN -> "Unavailable"
     }
 }
+
+internal data class SharedPower(val percent:Int,val charging:Boolean) {
+    val level get()=BatteryHealth.classify(percent,charging,false)
+    fun alertAfter(previous: SharedPower?): String? {
+        if (previous?.level==level) return null
+        return when(level) {
+            BatteryBand.LOW -> if (previous?.level==BatteryBand.CRITICAL) null else "BATTERY_LOW"
+            BatteryBand.CRITICAL -> "BATTERY_CRITICAL"
+            else -> null
+        }
+    }
+}
+
+internal fun Pin.powerText(): String? = battery?.let {
+    when {
+        charging==true -> "Charging · $it%"
+        it<=10 -> "Very low · $it%"
+        it<=20 -> "Low battery · $it%"
+        else -> "$it%"
+    }
+}

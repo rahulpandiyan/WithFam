@@ -50,25 +50,30 @@ fun RideCard(m: FamilyModel) {
                 }
             }},
             confirmButton={TextButton(onClick={dialog=false;ride.start(family,automatic,saveSummary)},enabled=!automatic || peers.isNotEmpty()){
-                Text(if(automatic) "Start with circle alerts" else "Start local only")
+                Text(if(automatic) "Start with circle alerts" else "Check on this phone only")
             }},dismissButton={TextButton({dialog=false}){Text("Cancel")}})
     }
-    Surface(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp),
-        color=if(state.deadline>0) colors.errorContainer else colors.surface) {
-        Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            Text("Ride check · Experimental",style=MaterialTheme.typography.titleMedium)
+    ModernCard(
+        containerColor = if (state.deadline > 0) colors.errorContainer else app.withfam.mobile.ui.WithFamTheme.colors.cardSurface,
+    ) {
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Ride check", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Surface(shape = RoundedCornerShape(50), color = colors.secondaryContainer) {
+                    Text("Experimental", Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall)
+                }
+            }
             when {
                 state.deadline>0 -> {
                     val left=((state.deadline-now+999)/1000).coerceAtLeast(0)
                     Text(if(state.practice) "Practice · $left s" else "Possible impact · $left s",style=MaterialTheme.typography.headlineSmall)
-                    Text(state.message)
-                    Button({ride?.dismiss()},Modifier.fillMaxWidth()) { Text("Cancel check") }
+                    Text(state.message, style = MaterialTheme.typography.bodySmall)
+                    Button({ride?.dismiss()},Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text("Cancel check") }
                 }
                 state.active -> {
                     if(state.detected) Text("Ride detected automatically",style=MaterialTheme.typography.labelLarge)
                     Text(if(state.automatic) "Circle alerts on" else "Local checks only",fontWeight=FontWeight.Bold)
-                    Text("${((state.ends-now+59999)/60000).coerceIn(0,120)} min left · ${state.samples} speed readings · Peak ${state.peak} km/h")
-                    Text(state.chosenMode?.let { "Selected for this ride · $it" } ?: state.mode?.let { "Motion estimate · $it" } ?: "Travel mode uncertain")
+                    Text("${((state.ends-now+59999)/60000).coerceIn(0,120)} min left · ${state.samples} speed readings · Peak ${state.peak} km/h", style = MaterialTheme.typography.bodySmall)
+                    Text(state.chosenMode?.let { "Selected for this ride · $it" } ?: state.mode?.let { "Motion estimate · $it" } ?: "Travel mode uncertain", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     Box {
                         TextButton({picking=true}) {Text("Choose ride type")}
                         DropdownMenu(expanded=picking,onDismissRequest={picking=false}) {
@@ -80,36 +85,31 @@ fun RideCard(m: FamilyModel) {
                             }
                         }
                     }
-                    Text("Your choice can be shared or learned only with the settings below. It never changes alerts.",style=MaterialTheme.typography.bodySmall)
+                    Text("Your choice never changes alerts. Manage sharing and learning in Ride settings.",style=MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     if(state.repliedTo!=null) Button({ ride?.respond() }){ Text("Tell my circle I’ve responded") }
-                    OutlinedButton({LiveLocationService.running?.endRide()},Modifier.fillMaxWidth()){ Text("End ride check") }
+                    OutlinedButton({LiveLocationService.running?.endRide()},Modifier.fillMaxWidth().heightIn(min=48.dp)){ Text("End ride check") }
                 }
                 else -> {
-                    Text("After a possible impact and a stop, your phone asks you to respond. You choose whether an unanswered check alerts your circle.")
-                    if(!ready) Text("Start location sharing in Family to use ride checks.",color=colors.onSurfaceVariant)
-                    Button({ automatic=false;saveSummary=false;dialog=true },Modifier.fillMaxWidth(),enabled=ready && family?.id!=null){Text("Start a check manually")}
-                    OutlinedButton({ride?.practice()},Modifier.fillMaxWidth(),enabled=ready){Text("Practice countdown · 15 s")}
+                    Text("If your phone detects a hard impact followed by a stop, it asks if you’re okay before alerting your circle.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button({ automatic=false;saveSummary=false;dialog=true }, Modifier.weight(1f).heightIn(min=48.dp), enabled=ready && family?.id!=null) { Text("Start check") }
+                        OutlinedButton({ride?.practice()}, Modifier.weight(1f).heightIn(min=48.dp), enabled=ready) { Text("Practice 15 s", color = colors.onSurface) }
+                    }
                 }
             }
-            if (state.deadline==0L && !state.practice) {
-                HorizontalDivider()
-                AutoRideSettings(family,prefs)
-            }
-            if(state.message.isNotEmpty() && state.deadline==0L) Text(state.message)
-            Text("An unanswered check doesn’t confirm a crash. Phone shutdown, lost signal or a muted alert can interrupt this feature.",style=MaterialTheme.typography.bodySmall)
+            if(state.message.isNotEmpty() && state.deadline==0L) Text(state.message, style = MaterialTheme.typography.bodySmall)
+            Text("An unanswered check doesn’t confirm a crash. Phone shutdown, lost signal or a muted alert can interrupt this feature.",style=MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (!state.active) summary?.let { saved ->
-                HorizontalDivider()
-                Text("Last saved ride · Only on this phone",fontWeight=FontWeight.Bold)
-                Text(saved)
-                Text("Gaps may reflect GPS quality or power saving. They don’t tell you whether someone was moving.",style=MaterialTheme.typography.bodySmall)
+                HorizontalDivider(color = app.withfam.mobile.ui.WithFamTheme.colors.glassBorder)
+                Text("Last saved ride · Only on this phone",fontWeight=FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                Text(saved, style = MaterialTheme.typography.bodySmall)
                 TextButton({prefs.edit().remove("ride.summary.$uid").apply(); summary=null}) {Text("Delete summary")}
             }
             m.events.firstOrNull { it.type in setOf("RIDE_CHECK","RIDE_REPLY") && it.subject!=CheckInApi.auth.currentUser?.uid }?.let {
-                HorizontalDivider()
-                Text(WithFamNotifications.formatTitle(it.type,it.subjectName,""),fontWeight=FontWeight.Bold)
-                Text(WithFamNotifications.formatBody(it.type,""))
-                Text(it.observedAt.atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("dd MMM, HH:mm")),style=MaterialTheme.typography.bodySmall)
+                HorizontalDivider(color = app.withfam.mobile.ui.WithFamTheme.colors.glassBorder)
+                Text(WithFamNotifications.formatTitle(it.type,it.subjectName,""),fontWeight=FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                Text(WithFamNotifications.formatBody(it.type,""), style = MaterialTheme.typography.bodySmall)
+                Text(it.observedAt.atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("dd MMM, HH:mm")),style=MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }
-        }
     }
 }

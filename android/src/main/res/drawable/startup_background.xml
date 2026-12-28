@@ -1,0 +1,4 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/withfam_icon_bg"/>
+    <item android:drawable="@drawable/ic_withfam_splash" android:width="240dp" android:height="240dp" android:gravity="center"/>
+</layer-list>

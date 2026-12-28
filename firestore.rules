@@ -36,12 +36,16 @@ service cloud.firestore {
    match /members/{id} {
     allow read: if member(cid);
     allow update: if member(cid) && id == uid()
-      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photo'])
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['photo','phone'])
       && (!('photo' in request.resource.data) ||
-        (request.resource.data.photo is bytes && request.resource.data.photo.size() <= 32768));
+        (request.resource.data.photo is bytes && request.resource.data.photo.size() <= 32768))
+      && (!('phone' in request.resource.data) ||
+        (request.resource.data.phone is string && request.resource.data.phone.size() <= 20));
     allow create: if verified() && id == uid() && getAfter(profile(id)).data.circle == cid
-      && request.resource.data.keys().hasOnly(['name']) && request.resource.data.name is string
-      && request.resource.data.name.size() <= 32;
+      && request.resource.data.keys().hasOnly(['name','phone'])
+      && request.resource.data.name is string && request.resource.data.name.size() <= 32
+      && (!('phone' in request.resource.data) ||
+        (request.resource.data.phone is string && request.resource.data.phone.size() <= 20));
    }
    match /places/{placeId} {
     allow read: if member(cid);
@@ -73,14 +77,14 @@ service cloud.firestore {
       && request.resource.data.subjectName.size() >= 1 && request.resource.data.subjectName.size() <= 32
       && request.resource.data.eventId is string
       && request.resource.data.eventId.size() >= 1 && request.resource.data.eventId.size() <= 160
-      && (request.resource.data.type in ['ARRIVED','DEPARTED','TRIP_START','SOS']
+      && (request.resource.data.type in ['ARRIVED','DEPARTED','TRIP_START','TRIP_END','SOS','BATTERY_LOW','BATTERY_CRITICAL']
           || (request.resource.data.type in ['RIDE_CHECK','RIDE_REPLY']
             && request.resource.data.eventId == eventId
             && request.resource.data.placeId == '' && request.resource.data.placeLabel == ''
             && request.resource.data.observedAt >= request.time - duration.value(2,'m')
             && request.resource.data.observedAt <= request.time + duration.value(1,'m')))
       && request.resource.data.placeId is string && request.resource.data.placeId.size() <= 80
-      && request.resource.data.placeLabel is string && request.resource.data.placeLabel.size() <= 32
+      && request.resource.data.placeLabel is string && request.resource.data.placeLabel.size() <= 96
       && request.resource.data.observedAt is timestamp
       && request.resource.data.created == request.time
       && request.resource.data.dispatched == false;
@@ -114,6 +118,30 @@ service cloud.firestore {
      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shareBattery'])
      && request.resource.data.shareBattery is bool;
    allow delete: if writer();
+   function canSharePower(g) { return active(g) && g.get('shareBattery',false); }
+   match /power/latest {
+    allow get: if writer() || (verified() && uid()==viewer && same(owner,viewer)
+      && canSharePower(get(grant()).data)
+      && (resource==null || resource.data.id==get(grant()).data.id));
+    allow create,update: if writer() && canSharePower(getAfter(grant()).data)
+      && request.resource.data.keys().hasOnly(['id','percent','charging','updated'])
+      && request.resource.data.id==getAfter(grant()).data.id
+      && request.resource.data.percent is int && request.resource.data.percent>=0 && request.resource.data.percent<=100
+      && request.resource.data.charging is bool && request.resource.data.updated==request.time;
+    allow delete: if writer();
+   }
+   match /events/battery {
+    function validAlert(d,p) {
+     return d.keys().hasOnly(['id','eventId','type','created','dispatched'])
+       && d.id==getAfter(grant()).data.id && p.id==d.id && p.updated==request.time
+       && d.eventId is string && d.eventId.size()==36 && d.created==request.time && d.dispatched==false
+       && ((d.type=='BATTERY_LOW' && !p.charging && p.percent>10 && p.percent<=20) ||
+         (d.type=='BATTERY_CRITICAL' && !p.charging && p.percent<=10));
+    }
+    allow create,update: if writer() && canSharePower(getAfter(grant()).data)
+      && validAlert(request.resource.data,getAfter(/databases/$(database)/documents/wfUsers/$(owner)/shares/$(viewer)/power/latest).data);
+    allow delete: if writer();
+   }
    match /points/latest {
     function authorized() {
       let g = get(grant()).data;

@@ -1,43 +1,161 @@
 package app.withfam.mobile.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.withfam.mobile.R
 
 // Coral Pop v2 tokens: WithFam_CoralPop_Final/Developer Resources/brand-tokens.json
+// Kept fixed (not wallpaper-derived) so color meaning stays predictable for all ages & literacy levels.
 val Coral = Color(0xFFFF596A)
 val Ink = Color(0xFF150B14)
 val PeachAccent = Color(0xFFFFE0BA)
 
+/** Semantic surface, status, and glass roles shared across WithFam UI. */
+@Immutable
+data class WithFamColors(
+    val statusLive: Color,
+    val statusCharging: Color,
+    val statusWarning: Color,
+    val statusStale: Color,
+    val statusAlert: Color,
+    val statusAlertBg: Color,
+    val glassSurface: Color,
+    val glassBorder: Color,
+    val navBarSurface: Color,
+    val sheetSurface: Color,
+    val cardSurface: Color,
+    val heroStart: Color,
+    val placeAccent: Color,
+    val selfAccent: Color,
+)
+
+private val LightExtendedColors = WithFamColors(
+    statusLive = Color(0xFF16804A),
+    statusCharging = Color(0xFF16804A),
+    statusWarning = Color(0xFFB45309),
+    statusStale = Color(0xFF5A4B5C),
+    statusAlert = Color(0xFFB91C1C),
+    statusAlertBg = Color(0xFFFFF5F5),
+    glassSurface = Color(0xF5FFFFFF),
+    glassBorder = Color(0x16231725),
+    navBarSurface = Color(0xFFFFFFFF),
+    sheetSurface = Color(0xFFF8F4F6),
+    cardSurface = Color(0xFFFFFFFF),
+    heroStart = Color(0xFFFFE6DE),
+    placeAccent = Color(0xFFA52B48),
+    selfAccent = Color(0xFF46273F),
+)
+
+private val DarkExtendedColors = WithFamColors(
+    statusLive = Color(0xFF4ADE80),
+    statusCharging = Color(0xFF4ADE80),
+    statusWarning = Color(0xFFFBBF24),
+    statusStale = Color(0xFFA896AA),
+    statusAlert = Color(0xFFFF7A88),
+    statusAlertBg = Color(0xFF3A161D),
+    glassSurface = Color(0xEC2B2030),
+    glassBorder = Color(0x28FFFFFF),
+    navBarSurface = Color(0xFF1A1420),
+    sheetSurface = Color(0xFF15101B),
+    cardSurface = Color(0xFF231C2B),
+    heroStart = Color(0xFF492534),
+    placeAccent = Color(0xFFFF9EAA),
+    selfAccent = Color(0xFF8C527D),
+)
+
+val LocalWithFamColors = staticCompositionLocalOf { LightExtendedColors }
+
+/** Centralized Material 3 Expressive motion physics for WithFam. */
+object WithFamMotion {
+    fun <T> spatialSpring(): SpringSpec<T> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+    )
+
+    fun <T> quickSpring(): SpringSpec<T> = spring(
+        dampingRatio = Spring.DampingRatioMediumBouncy,
+        stiffness = Spring.StiffnessMedium,
+    )
+
+    fun <T> effectsSpring(): SpringSpec<T> = spring(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = Spring.StiffnessHigh,
+    )
+}
+
+object WithFamTheme {
+    val colors: WithFamColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalWithFamColors.current
+}
+
 private val LightColors = lightColorScheme(
     primary = Coral,
     onPrimary = Ink,
-    background = Color(0xFFFFF5F3),
-    surface = Color(0xFFFFFFFF),
-    onBackground = Color(0xFF231725),
-    onSurface = Color(0xFF231725),
-    onSurfaceVariant = Color(0xFF685765),
-    error = Color(0xFFA1263B),
-    outline = Color(0xFF231725),
+    primaryContainer = Color(0xFFFFE3DF),
+    onPrimaryContainer = Ink,
+    secondary = Color(0xFFA52B48),
+    onSecondary = Color.White,
+    secondaryContainer = PeachAccent,
+    onSecondaryContainer = Ink,
+    background = Color(0xFFF6F2F4),
+    onBackground = Color(0xFF211623),
+    surface = Color(0xFFF6F2F4),
+    onSurface = Color(0xFF211623),
+    surfaceVariant = Color(0xFFECE6EA),
+    onSurfaceVariant = Color(0xFF5D4D5B),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFCF9FA),
+    surfaceContainer = Color(0xFFF2ECEF),
+    surfaceContainerHigh = Color(0xFFFFFFFF),
+    surfaceContainerHighest = Color(0xFFEAE2E6),
+    error = Color(0xFFB3263E),
+    onError = Color.White,
+    outline = Color(0xFF7D6A75),
+    outlineVariant = Color(0xFFE8DADF),
 )
 
 private val DarkColors = darkColorScheme(
     primary = Coral,
     onPrimary = Ink,
-    background = Color(0xFF17111D),
-    surface = Color(0xFF2C202E),
+    primaryContainer = Color(0xFF562435),
+    onPrimaryContainer = Color(0xFFFFE4DF),
+    secondary = PeachAccent,
+    onSecondary = Ink,
+    secondaryContainer = Color(0xFF503643),
+    onSecondaryContainer = PeachAccent,
+    background = Color(0xFF130F18),
     onBackground = Color(0xFFFFF5F3),
+    surface = Color(0xFF130F18),
     onSurface = Color(0xFFFFF5F3),
-    onSurfaceVariant = Color(0xFFDBCCD8),
+    surfaceVariant = Color(0xFF2E2436),
+    onSurfaceVariant = Color(0xFFDED0DC),
+    surfaceContainerLowest = Color(0xFF0E0B12),
+    surfaceContainerLow = Color(0xFF1D1624),
+    surfaceContainer = Color(0xFF231C2B),
+    surfaceContainerHigh = Color(0xFF2A2133),
+    surfaceContainerHighest = Color(0xFF352A40),
     error = Color(0xFFFF9EAA),
-    outline = Coral,
+    onError = Ink,
+    outline = Color(0xFFC1ACBC),
+    outlineVariant = Color(0xFF564050),
 )
 
 val Manrope = FontFamily(
@@ -45,13 +163,36 @@ val Manrope = FontFamily(
     Font(R.font.manrope_bold, FontWeight.Bold),
 )
 
+private val WithFamShapes = Shapes(
+    extraSmall = RoundedCornerShape(10.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(32.dp),
+)
+
 @Composable
 fun WithFamTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val extended = if (dark) DarkExtendedColors else LightExtendedColors
     val typography = Typography(
-        headlineMedium = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 28.sp),
-        titleMedium = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 20.sp),
-        bodyLarge = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Normal, fontSize = 18.sp),
-        bodyMedium = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Normal, fontSize = 16.sp),
+        displaySmall = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 34.sp, lineHeight = 40.sp, letterSpacing = (-0.9).sp),
+        headlineMedium = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 34.sp, letterSpacing = (-0.7).sp),
+        headlineSmall = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.3).sp),
+        titleMedium = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 20.sp, lineHeight = 26.sp),
+        titleSmall = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 20.sp),
+        bodyLarge = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Normal, fontSize = 18.sp, lineHeight = 25.sp),
+        bodyMedium = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Normal, fontSize = 16.sp, lineHeight = 22.sp),
+        bodySmall = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Normal, fontSize = 13.5.sp, lineHeight = 19.sp, fontFeatureSettings = "tnum"),
+        labelLarge = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 20.sp, fontFeatureSettings = "tnum"),
+        labelMedium = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 13.sp, lineHeight = 17.sp, fontFeatureSettings = "tnum"),
+        labelSmall = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, lineHeight = 15.sp, fontFeatureSettings = "tnum"),
     )
-    MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, typography = typography, content = content)
+    CompositionLocalProvider(LocalWithFamColors provides extended) {
+        MaterialTheme(
+            colorScheme = if (dark) DarkColors else LightColors,
+            shapes = WithFamShapes,
+            typography = typography,
+            content = content,
+        )
+    }
 }

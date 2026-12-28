@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.WithFam" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@drawable/startup_background</item>
+        <item name="android:colorAccent">@color/withfam_brand_primary</item>
+    </style>
+</resources>

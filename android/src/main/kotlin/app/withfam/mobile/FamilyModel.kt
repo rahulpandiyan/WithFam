@@ -27,6 +27,10 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         private set
     var events by mutableStateOf(emptyList<CircleEvent>())
         private set
+    var arrivalPatterns by mutableStateOf(emptyList<ArrivalPattern>())
+        private set
+    var lateArrivalAlerts by mutableStateOf(emptyList<LateArrivalAlert>())
+        private set
     var placesRuleBlocked by mutableStateOf(false)
         private set
     private var initialEventsLoaded = false
@@ -39,7 +43,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         private set
     var notice by mutableStateOf<String?>(null)
         private set
-    var health by mutableStateOf("Waiting for a GPS update")
+    var health by mutableStateOf("Waiting for your location")
     var stop by mutableStateOf(prefs.getString("stop", null))
         private set
 
@@ -72,10 +76,11 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                         family = null
                         invite = null
                         stop = null
+                        stayAnchors.clear()
 
                         "Session ended. Sign in again."
                     }
-                    403 -> "Cloud access denied. Check verification and Firebase rules."
+                    403 -> "We couldn’t open your circle. Check your account and try again."
                     400 -> "Check the invitation code. It may be used or expired."
                     409 -> "Your family settings changed. Refresh and try again."
                     else -> "Couldn’t confirm this change. Refresh and try again."
@@ -93,10 +98,77 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
     var creating by mutableStateOf(!prefs.getBoolean("hasAccount",false) && name == null)
         private set
 
+    var joinFirst by mutableStateOf(false)
+
+    fun resetPassword(email: String) {
+        if (busy) return
+        busy = true
+        notice = null
+        error = null
+        viewModelScope.launch {
+            try {
+                io { com.google.android.gms.tasks.Tasks.await(CheckInApi.auth.sendPasswordResetEmail(email)) }
+                notice = "If this email has an account, check your inbox for a reset link."
+            } catch (_: Exception) {
+                error = "Couldn’t request a reset link. Check your connection and try again later."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     fun toggleAuth() {
         creating = !creating
         error = null
         notice = null
+    }
+
+    private fun finishAuthentication() {
+        val auth = CheckInApi.auth
+        creating = false
+        val user = auth.currentUser
+        if (user == null) {
+            notice = "Open the verification link in your email, then sign in."
+        } else {
+            val pending = prefs.getString("pendingPhone."+user.uid,null)
+            if (prefs.getString("cloudUid",null) != user.uid) prefs.edit().clear().apply()
+            if (pending != null) prefs.edit().putString("profilePhone",pending).remove("pendingPhone."+user.uid).apply()
+            prefs.edit().putString("cloudUid",user.uid).putString("adultNotice","en-v2")
+                .putString("acceptedAt",Instant.now().toString()).apply()
+            name = user.displayName?.takeIf { it.isNotBlank() } ?: "Family member"
+        }
+        prefs.edit().putBoolean("hasAccount",true).apply()
+    }
+
+    fun googleError(message: String) { error = message }
+
+    fun googleLogin(idToken: String) {
+        if (busy) return
+        busy = true
+        notice = null
+        error = null
+        viewModelScope.launch {
+            val auth = CheckInApi.auth
+            try {
+                val verified = io {
+                    val credential = com.google.firebase.auth.GoogleAuthProvider.getCredential(idToken,null)
+                    com.google.android.gms.tasks.Tasks.await(auth.signInWithCredential(credential)).user?.isEmailVerified == true
+                }
+                if (verified) finishAuthentication() else {
+                    auth.signOut()
+                    error = "Verify your Google email address and try again."
+                }
+            } catch (e: Exception) {
+                auth.signOut()
+                if (e is CancellationException) throw e
+                error = when(e.cause ?: e) {
+                    is com.google.firebase.auth.FirebaseAuthUserCollisionException -> "Sign in with your existing email and password."
+                    is com.google.firebase.FirebaseNetworkException -> "Check your internet connection and try again."
+                    else -> "Google sign-in didn’t finish. Try again or use email."
+                }
+            } finally { busy=false }
+            if (name != null) refresh()
+        }
     }
 
     fun authenticate(email: String, password: String, alias: String?) {
@@ -104,6 +176,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         busy = true
         notice = null
         error = null
+
         viewModelScope.launch {
             val auth = CheckInApi.auth
             var created = false
@@ -122,16 +195,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                         auth.signOut()
                     } else com.google.android.gms.tasks.Tasks.await(user.getIdToken(true))
                 }
-                creating = false
-                prefs.edit().putBoolean("hasAccount",true).apply()
-                val user = auth.currentUser
-                if (user == null) notice = "Open the verification link in your email, then sign in."
-                else {
-                    if (prefs.getString("cloudUid",null) != user.uid) prefs.edit().clear().apply()
-                    prefs.edit().putString("cloudUid",user.uid).putString("adultNotice","en-v2")
-                        .putString("acceptedAt",Instant.now().toString()).apply()
-                    name = user.displayName ?: "Family member"
-                }
+                finishAuthentication()
             } catch (e: java.util.concurrent.ExecutionException) {
                 auth.signOut()
                 if (created || verifying) creating = false
@@ -140,17 +204,17 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                 error = when {
                     verifying -> "Your account needs verification. Check your inbox and spam. If there’s no link, try signing in again later to resend it."
                     created -> "Your account was created. Sign in to finish setting it up."
-                    cause is com.google.firebase.FirebaseNetworkException -> "Couldn’t reach Firebase. Check mobile data or Wi-Fi and try again."
+                    cause is com.google.firebase.FirebaseNetworkException -> "Check your internet connection and try again."
                     cause is com.google.firebase.FirebaseTooManyRequestsException -> "Too many attempts. Please wait before trying again."
                     else -> when (code) {
-                    "ERROR_OPERATION_NOT_ALLOWED","ERROR_CONFIGURATION_NOT_FOUND" -> "Email sign-in is not enabled for this Firebase project."
+                    "ERROR_OPERATION_NOT_ALLOWED","ERROR_CONFIGURATION_NOT_FOUND" -> "Email sign-in is unavailable right now."
                     "ERROR_INVALID_EMAIL" -> "Enter a valid email address."
-                    "ERROR_EMAIL_ALREADY_IN_USE" -> "This address already has an account. Choose Sign in above."
+                    "ERROR_EMAIL_ALREADY_IN_USE" -> "This address already has an account. Choose I already have an account."
                     "ERROR_WEAK_PASSWORD" -> "Choose a stronger password with at least six characters."
                     "ERROR_USER_DISABLED" -> "This account is disabled. Contact the project owner."
                     "ERROR_USER_NOT_FOUND", "ERROR_INVALID_CREDENTIAL", "ERROR_INVALID_LOGIN_CREDENTIALS", "ERROR_WRONG_PASSWORD" ->
-                        "Email or password not recognized. First time here? Choose Create a new account above."
-                    else -> "Firebase couldn’t complete this request (${code ?: cause?.javaClass?.simpleName ?: "unknown"})."
+                        "Email or password not recognized. First time here? Choose Create an account."
+                    else -> "We couldn’t sign you in. Please try again."
                     }
                 }
             } finally { busy = false }
@@ -183,7 +247,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
             } catch (e: ApiFailure) {
                 val msg = if (e.code == 403) {
                     placesRuleBlocked = true
-                    "Shared places need the updated Firestore rules deployed."
+                    "You can’t save this place right now. Check your circle access."
                 } else {
                     "Couldn’t save place right now. Try again."
                 }
@@ -214,12 +278,14 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun sendSosEvent(placeLabel: String) {
-        val cid = family?.id ?: return
+    fun sendSosEvent(placeLabel: String, onResult: (Boolean) -> Unit) {
+        val cid = family?.id ?: return onResult(false)
         viewModelScope.launch {
             runCatching { io { api.publishManualEvent(cid, "SOS", placeLabel) } }
-                .onSuccess { notice = "SOS event sent to your circle." }
-                .onFailure { error = "Couldn’t send SOS event. Dial 112 directly if in danger." }
+                .onSuccess { notice = "SOS submitted. Delivery isn’t confirmed."
+                    onResult(true) }
+                .onFailure { error = "SOS submission unconfirmed. Call 112 if in danger."
+                    onResult(false) }
         }
     }
 
@@ -237,15 +303,84 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
             ArrivalEngine.haversineMeters(lat, lon, p.lat, p.lon)
         }
 
+    /** Returns the arrival time for [personId] at [placeId] if their latest event there is ARRIVED. */
+    fun arrivedSince(personId: String, placeId: String): Instant? {
+        val uid = if (personId == "self") currentUid else personId
+        if (uid.isNullOrBlank()) return null
+        val latest = events.firstOrNull {
+            it.subject == uid && it.placeId == placeId && (it.type == "ARRIVED" || it.type == "DEPARTED")
+        } ?: return null
+        return if (latest.type == "ARRIVED") latest.observedAt else null
+    }
+
+    private data class StayAnchor(val lat: Double, val lon: Double, val sinceMs: Long)
+    private val lastMoving=mutableMapOf<String,Instant>()
+    private val stayAnchors = mutableMapOf<String, StayAnchor>()
+
+    /**
+     * Returns when [personId] has been at their current spot since:
+     * 1. Prefers the authoritative Firestore `ARRIVED` event when inside a saved place.
+     * 2. Falls back to a persisted 100 m dwell anchor so "You" and unsaved spots
+     *    also show `Since <h:mm a>` cleanly across refreshes and app restarts.
+     */
+    fun staySince(personId: String, pin: Pin, matchedPlace: CirclePlace?): Instant? {
+        if (matchedPlace==null && pin.inTransit(0)) {
+            lastMoving[personId]=pin.time
+            if (stayAnchors.remove(personId)!=null || prefs.contains("wf_stay_"+personId.take(36)))
+                prefs.edit().remove("wf_stay_"+personId.take(36)).apply()
+            return null
+        }
+        if (matchedPlace != null) {
+            arrivedSince(personId, matchedPlace.id)?.takeIf { it >= (lastMoving[personId] ?: Instant.EPOCH) }?.let { return it }
+        }
+        val moving = pin.speed != null && pin.speed >= 1.5
+        val key = if (personId == "self") "self" else personId
+        val prefKey = "wf_stay_${key.take(36)}"
+        val existing = stayAnchors[key] ?: prefs.getString(prefKey, null)?.let { raw ->
+            val parts = raw.split(",")
+            if (parts.size == 3) {
+                val lat = parts[0].toDoubleOrNull()
+                val lon = parts[1].toDoubleOrNull()
+                val ms = parts[2].toLongOrNull()
+                if (lat != null && lon != null && ms != null && ms > 0L) StayAnchor(lat, lon, ms) else null
+            } else null
+        }?.also { stayAnchors[key] = it }
+
+        val movedAway = existing != null &&
+            ArrivalEngine.haversineMeters(existing.lat, existing.lon, pin.lat, pin.lon) > (matchedPlace?.radiusMeters ?: 100.0)
+        val current = if (existing == null || movedAway) {
+            val fresh = StayAnchor(matchedPlace?.lat ?: pin.lat, matchedPlace?.lon ?: pin.lon, pin.time.toEpochMilli())
+            stayAnchors[key] = fresh
+            prefs.edit().putString(prefKey, "${fresh.lat},${fresh.lon},${fresh.sinceMs}").apply()
+            fresh
+        } else existing
+
+        if (moving && matchedPlace == null) return null
+        return Instant.ofEpochMilli(current.sinceMs)
+    }
+
     fun signOut() {
         if (busy || stop != null || family?.grants?.isNotEmpty() == true || LiveLocationService.active.isNotEmpty()) return
         CheckInApi.auth.signOut()
+        viewModelScope.launch {
+            runCatching {
+                androidx.credentials.CredentialManager.create(getApplication<Application>())
+                    .clearCredentialState(androidx.credentials.ClearCredentialStateRequest())
+            }
+        }
         prefs.edit().clear().putBoolean("hasAccount",true).apply()
+        events = emptyList()
+        initialEventsLoaded = false
+        joinFirst = false
+        creating = false
         family = null
         name = null
         pins = emptyList()
         places = emptyList()
+        arrivalPatterns = emptyList()
+        lateArrivalAlerts = emptyList()
         placesRuleBlocked = false
+        stayAnchors.clear()
         invite = null
         notice = null
         error = null
@@ -261,6 +396,30 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
 
     fun shareBattery(grant: Permission, enabled: Boolean) = sync {
         io { api.battery(grant,enabled) }
+        if (enabled) LiveLocationService.running?.refreshPower()
+    }
+
+    private fun evaluateLateArrivals(meUid: String) {
+        val alerts = ArrivalPatternModel.checkLateArrivals(
+            patterns = arrivalPatterns.filter { pattern ->
+                connected && family?.people?.any { it.id == pattern.subject && it.sharesLocation } == true &&
+                    places.any { it.id == pattern.placeId }
+            },
+            events = events,
+            presentAtPlace = { subject, placeId ->
+                val pin = pins.firstOrNull { it.subject == subject } ?: return@checkLateArrivals false
+                val place = places.firstOrNull { it.id == placeId } ?: return@checkLateArrivals false
+                ArrivalEngine.haversineMeters(pin.lat, pin.lon, place.lat, place.lon) <= place.radiusMeters
+            },
+            excludeSubject = meUid,
+        )
+        lateArrivalAlerts = alerts
+        alerts.forEach { alert ->
+            if (ArrivalHistoryStore.shouldAlert(getApplication(), alert)) {
+                ArrivalHistoryStore.markAlerted(getApplication(), alert)
+                WithFamNotifications.showLateArrivalNotification(getApplication(), alert)
+            }
+        }
     }
 
     suspend fun watch(cid: String) {
@@ -282,21 +441,39 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                 launch {
                     api.events(cid).collect { list ->
                         val previousIds = events.map { it.eventId }.toSet()
+                        if (initialEventsLoaded) list.filter { event ->
+                            event.subject==me && event.pushAccepted && event.type in setOf("ARRIVED","DEPARTED") &&
+                                events.none { it.eventId==event.eventId && it.pushAccepted }
+                        }.forEach { android.util.Log.i("WithFamArrival","FCM accepted "+it.type) }
                         events = list
+                        val mergedSamples = ArrivalHistoryStore.mergeFromEvents(getApplication(), list)
+                        arrivalPatterns = ArrivalPatternModel.learnPatterns(mergedSamples)
+                        evaluateLateArrivals(me)
                         if (initialEventsLoaded) {
-                            list.filter { it.subject != me && it.eventId !in previousIds }.forEach { ev ->
+                            val nowMs = System.currentTimeMillis()
+                            list.filter { ev ->
+                                val freshEnough = ev.type !in setOf("ARRIVED", "DEPARTED") ||
+                                    (nowMs - ev.observedAt.toEpochMilli()) <= 600_000L
+                                ev.subject != me && ev.eventId !in previousIds && freshEnough
+                            }.forEach { ev ->
                                 WithFamNotifications.showEventNotification(
                                     context = getApplication(),
                                     eventId = ev.eventId,
                                     type = ev.type,
                                     title = WithFamNotifications.formatTitle(ev.type, ev.subjectName, ev.placeLabel),
-                                    body = WithFamNotifications.formatBody(ev.type, ev.placeLabel),
+                                    body = WithFamNotifications.formatBody(ev.type, ev.placeLabel, ev.observedAt),
                                     subjectUid = ev.subject,
                                 )
                             }
                         } else {
                             initialEventsLoaded = true
                         }
+                    }
+                }
+                launch {
+                    while (true) {
+                        evaluateLateArrivals(me)
+                        delay(60_000L)
                     }
                 }
                 api.roster(cid).collectLatest { roster ->
@@ -308,9 +485,9 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                     val peers = roster.documents.filter { it.id != me }
                     val current = family?.takeIf { it.id == cid } ?: return@collectLatest
                     val people = peers.map { doc ->
-                        Person(doc.id,doc.getString("name").orEmpty(),false,doc.getBlob("photo"))
+                        Person(doc.id,doc.getString("name").orEmpty(),false,doc.getBlob("photo"),doc.getString("phone")?.takeIf { it.isNotBlank() })
                     }
-                    family = current.copy(people = people,photo = roster.documents.find { it.id == me }?.getBlob("photo"))
+                    family = current.copy(people = people,photo = roster.documents.find { it.id == me }?.getBlob("photo"),myPhone = roster.documents.find { it.id==me }?.getString("phone"))
                     pins = emptyList()
                     coroutineScope {
                         for (peer in people) {
@@ -331,6 +508,20 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                                         if (it.id in LiveLocationService.active) LiveLocationService.remove(getApplication(),it.id)
                                     }
                                     family = f.copy(grants = f.grants.filterNot { it.viewer == peer.id } + listOfNotNull(grant))
+                                    // Silently resume ongoing sharing if Android killed/updated the service since last use.
+                                    val ongoingSaved = prefs.getStringSet("ongoing", emptySet()).orEmpty()
+                                    if (grant != null && grant.until == null && prefs.getString("stop", null) == null &&
+                                        grant.id.toString() in ongoingSaved && grant.id !in LiveLocationService.active) {
+                                        runCatching {
+                                            LiveLocationService.start(
+                                                getApplication(),
+                                                grant.id,
+                                                Long.MAX_VALUE,
+                                                peer.name,
+                                                grant.from.toEpochMilli() + 1,
+                                            )
+                                        }
+                                    }
                                 },{})
                             }
                         }
@@ -343,9 +534,28 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refresh() = sync()
-    fun create(title: String) = sync { io { api.create(title) } }
-    fun join(code: UUID) = sync { io { api.join(code) } }
+    fun refresh() {
+        api.retryUnavailableLocations()
+        sync()
+    }
+    fun changeNumber(value: String) = sync {
+        val cid = family?.id ?: return@sync
+        val clean = if (value.isBlank()) "" else profilePhone(value) ?: return@sync
+        io { api.updatePhone(cid,clean) }
+        prefs.edit().putString("profilePhone",clean).apply()
+        notice = if(clean.isBlank()) "Number removed from your circle." else "Number updated for your circle."
+    }
+    fun savedPhone(): String? = prefs.getString("profilePhone", null)?.takeIf { it.isNotBlank() }
+    fun create(title: String, phone: String? = null) = sync {
+        val usePhone = phone?.takeIf { it.isNotBlank() } ?: savedPhone()
+        if (usePhone != null) prefs.edit().putString("profilePhone", usePhone).apply()
+        io { api.create(title, usePhone) }
+    }
+    fun join(code: UUID, phone: String? = null) = sync {
+        val usePhone = phone?.takeIf { it.isNotBlank() } ?: savedPhone()
+        if (usePhone != null) prefs.edit().putString("profilePhone", usePhone).apply()
+        io { api.join(code, usePhone) }
+    }
     fun generate() = sync { invite = io { api.invite(family!!.id!!) } }
     fun share(person: Person, continuous: Boolean) = sync {
         val existing = family!!.grants.find { it.viewer == person.id }
@@ -408,7 +618,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
             stop = null
             prefs.edit().remove("stop").apply()
             controller.resume()
-            health = "Waiting for a GPS update"
+            health = "Waiting for your location"
             notice = if (target == "all") "Sharing stopped for everyone." else "Access removed."
         }
     }

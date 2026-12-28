@@ -41,7 +41,7 @@ class LocationPolicyTest {
             LocationPolicy.sampling(state,if(state==MotionState.STILL) 3 else 0,low,pending,confirming,near,sos)
         assertEquals(300000L,period())
         assertEquals(600000L,period(low=true))
-        assertEquals(60000L,period(MotionState.WALKING))
+        assertEquals(15000L,period(MotionState.WALKING))
         assertEquals(15000L,period(MotionState.MOVING_FAST))
         assertEquals(15000L,period(MotionState.WALKING,near=true))
         assertEquals(180000L,period(MotionState.MOVING_FAST,low=true))

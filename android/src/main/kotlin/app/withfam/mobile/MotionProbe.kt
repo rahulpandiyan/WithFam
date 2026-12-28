@@ -42,6 +42,40 @@ class MotionProbe(private val context: Context, private val requestFix: (Boolean
     private fun permitted() = Build.VERSION.SDK_INT < 29 ||
         context.checkSelfPermission(android.Manifest.permission.ACTIVITY_RECOGNITION)==0
 
+    // When a one-shot significant-motion sensor is missing, use a batched
+    // accelerometer only while idle. Never keep the CPU awake for this.
+    private var fallbackActive=false
+    private var lastWake=-60000L
+    private val fallback=object: SensorEventListener {
+        private var hits=0
+        private var previousHit=0L
+        override fun onAccuracyChanged(sensor: Sensor?,accuracy: Int) {}
+        override fun onSensorChanged(event: SensorEvent) {
+            if (closed || !fallbackActive || !permitted()) return
+            val now=SystemClock.elapsedRealtime()
+            val at=event.timestamp/1000000L
+            if (now-at !in 0..6000 || now-lastWake<30000L) return
+            val (x,y,z)=event.values
+            if (abs(sqrt(x*x+y*y+z*z)-SensorManager.GRAVITY_EARTH)<.65f) return
+            hits=if (at-previousHit in 1..1500) hits+1 else 1
+            previousHit=at
+            if (hits>=3) {
+                hits=0
+                lastWake=now
+                if (!context.getSystemService(PowerManager::class.java).isPowerSaveMode) requestFix(false)
+            }
+        }
+    }
+    fun idleFallback(idle: Boolean) {
+        if (!idle || closed || armed || !permitted()) {
+            if (fallbackActive) sensors.unregisterListener(fallback)
+            fallbackActive=false
+        } else if (!fallbackActive) {
+            val acc=sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+            fallbackActive=sensors.registerListener(fallback,acc,200000,4000000,main)
+        }
+    }
+
     fun arm() {
         if (closed || armed || !permitted()) return
         val sensor = sensors.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION) ?: return
@@ -81,6 +115,7 @@ class MotionProbe(private val context: Context, private val requestFix: (Boolean
     }
     fun close() {
         closed=true
+        idleFallback(false)
         main.removeCallbacksAndMessages(null)
         clear()
         if (armed) sensors.cancelTriggerSensor(trigger,null)

@@ -26,6 +26,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+internal fun matchesPower(type: String,pct: Long,charging: Boolean) = when(type) {
+    "BATTERY_LOW" -> !charging && pct in 11..20
+    "BATTERY_CRITICAL" -> !charging && pct in 0..10
+    else -> false
+}
+
 internal fun pushLifetime(created: Long, now: Long): Long =
     (300000L - (now-created)).coerceIn(0L,300000L)
 
@@ -47,22 +53,34 @@ data class PushPayload(
             subjectName: String,
             placeLabel: String,
             subjectUid: String = "",
+            observedAtMs: Long? = null,
         ): PushPayload {
             val cleanName = subjectName.trim().ifBlank { "Family member" }.take(32)
-            val cleanPlace = placeLabel.trim().take(32)
+            val cleanPlace = placeLabel.trim().take(96)
+            val timeStr = observedAtMs?.let {
+                java.time.Instant.ofEpochMilli(it)
+                    .atZone(java.time.ZoneId.of("Asia/Kolkata"))
+                    .format(java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US))
+            }
+            val atTime = timeStr?.let { " at $it" }.orEmpty()
             val title = when (type) {
+                "BATTERY_LOW" -> "$cleanName has a low battery"
+                "BATTERY_CRITICAL" -> "$cleanName has very low battery"
                 "ARRIVED" -> "$cleanName arrived at ${cleanPlace.ifBlank { "saved place" }}"
                 "DEPARTED" -> "$cleanName left ${cleanPlace.ifBlank { "saved place" }}"
                 "TRIP_START" -> "$cleanName started a trip"
+                "TRIP_END" -> "$cleanName finished a trip"
                 "RIDE_CHECK" -> "Check on $cleanName"
                 "RIDE_REPLY" -> "$cleanName responded"
                 "SOS" -> "SOS from $cleanName"
                 else -> "Update from $cleanName"
             }
             val body = when (type) {
-                "ARRIVED" -> "Checked in at ${cleanPlace.ifBlank { "a saved place" }}."
-                "DEPARTED" -> "Checked out of ${cleanPlace.ifBlank { "a saved place" }}."
+                "BATTERY_LOW", "BATTERY_CRITICAL" -> "$cleanPlace% battery remaining."
+                "ARRIVED" -> "Reached ${cleanPlace.ifBlank { "saved place" }}$atTime."
+                "DEPARTED" -> "Left ${cleanPlace.ifBlank { "saved place" }}$atTime."
                 "TRIP_START" -> if (cleanPlace.isNotBlank()) "Heading to $cleanPlace." else "On the move."
+                "TRIP_END" -> cleanPlace.ifBlank { "Trip completed." }
                 "RIDE_CHECK" -> "No reply after a possible impact. Please call. A crash is unconfirmed."
                 "RIDE_REPLY" -> "They responded to the ride check. Contact them for details."
                 "SOS" -> if (cleanPlace.isNotBlank()) "Manual SOS near $cleanPlace. Call or check in now."
@@ -70,11 +88,13 @@ data class PushPayload(
                 else -> "Open WithFam to view details."
             }
             val (channelId, soundName) = when (type) {
-                "ARRIVED" -> "place_arrived_v4" to "wf_arrived"
-                "DEPARTED" -> "place_departed_v4" to "wf_departed"
-                "TRIP_START" -> "drive_start_v4" to "wf_drive_start"
-                "RIDE_CHECK", "SOS" -> "sos_alerts_v4" to "wf_alert"
-                else -> "place_arrived_v4" to "wf_arrived"
+                "BATTERY_LOW", "BATTERY_CRITICAL" -> "battery_updates_v4" to "wf_low_battery"
+                "ARRIVED" -> "place_arrived_v7" to "wf_arrived"
+                "DEPARTED" -> "place_departed_v7" to "wf_departed"
+                "TRIP_START" -> "drive_start_v7" to "wf_drive_start"
+                "TRIP_END" -> "trip_summary_v4" to "wf_drive_complete"
+                "RIDE_CHECK", "SOS" -> "sos_alerts_v7" to "wf_alert"
+                else -> "routine_alerts_v4" to "wf_general_alert"
             }
             return PushPayload(
                 eventId = eventId,
@@ -108,13 +128,30 @@ class FirebasePushRelay(
     private val queued = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val active = AtomicBoolean(false)
     private var listener: ListenerRegistration? = null
+    private val watchdogStarted = AtomicBoolean()
+    @Volatile private var generation = 0L
+    @Volatile private var subscribedAt = 0L
+    private var lastTick = System.currentTimeMillis()
+
+    private fun checkListener() {
+        if (stopping.get()) return
+        val now=System.currentTimeMillis()
+        val gap=now-lastTick
+        lastTick=now
+        // A suspended VM can resume with an apparently healthy but dead stream.
+        if (gap !in 0..25000 || now-subscribedAt>=300000L || !active.get() && now-subscribedAt>=30000L) {
+            log.info("Refreshing Firestore push subscription")
+            start()
+        }
+    }
     private var db: Firestore? = null
 
     fun isActive(): Boolean = active.get()
     fun isEnabled(): Boolean = enabled
 
     @PostConstruct
-    fun start() {
+    @Synchronized fun start() {
+        if (stopping.get()) return
         if (!enabled) {
             log.info("FCM push relay disabled (withfam.fcm.enabled=false).")
             return
@@ -129,7 +166,14 @@ class FirebasePushRelay(
             log.warn("FCM push relay inactive (credentials file not found at {}).", path)
             return
         }
+        if (watchdogStarted.compareAndSet(false,true))
+            worker.scheduleWithFixedDelay({ checkListener() },10,10,TimeUnit.SECONDS)
+        subscribedAt=System.currentTimeMillis()
+        val current=++generation
+        active.set(false)
         try {
+            listener?.remove()
+            listener=null
             val app = if (FirebaseApp.getApps().isEmpty()) {
                 val credentials = FileInputStream(file).use { GoogleCredentials.fromStream(it) }
                 FirebaseApp.initializeApp(FirebaseOptions.builder().setCredentials(credentials).build())
@@ -141,18 +185,20 @@ class FirebasePushRelay(
             listener = firestore.collectionGroup("events")
                 .whereEqualTo("dispatched", false)
                 .addSnapshotListener { snap, err ->
+                    if (stopping.get() || current!=generation) return@addSnapshotListener
                     if (err != null) {
                         active.set(false)
                         log.warn("FCM events listener interrupted ({})",err.status?.code)
-                        if (!stopping.get()) worker.schedule({ if (!stopping.get()) start() },15,TimeUnit.SECONDS)
+                        if (!stopping.get()) worker.schedule({ if (!stopping.get() && current==generation) start() },15,TimeUnit.SECONDS)
                         return@addSnapshotListener
                     }
                     active.set(true)
                     snap?.documentChanges?.forEach { change ->
-                        if (change.type == com.google.cloud.firestore.DocumentChange.Type.ADDED &&
+                        if (change.type != com.google.cloud.firestore.DocumentChange.Type.REMOVED &&
                             pushLifetime(change.document.getTimestamp("created")?.toDate()?.time ?: 0L,System.currentTimeMillis()) > 0) {
                             val ref = change.document.reference
-                            if (queued.add(ref.path)) worker.execute { deliver(firestore,ref,0) }
+                            val key=ref.path+"#"+change.document.getString("eventId")
+                            if (queued.add(key)) worker.execute { deliver(firestore,ref,0,key) }
                         }
                     }
                 }
@@ -162,18 +208,19 @@ class FirebasePushRelay(
         }
     }
 
-    private fun deliver(firestore: Firestore, ref: com.google.cloud.firestore.DocumentReference, attempt: Int) {
+    private fun deliver(firestore: Firestore, ref: com.google.cloud.firestore.DocumentReference, attempt: Int, key: String) {
         if (stopping.get()) return
         try {
-            dispatchIfNeeded(firestore,ref.get().get())
+            val doc=ref.get().get(12,TimeUnit.SECONDS)
+            if (key==ref.path+"#"+doc.getString("eventId")) dispatchIfNeeded(firestore,doc)
         } catch (_: Exception) {
             if (attempt < 5 && !stopping.get()) {
-                worker.schedule({ deliver(firestore,ref,attempt+1) }, 3L shl attempt,TimeUnit.SECONDS)
+                worker.schedule({ deliver(firestore,ref,attempt+1,key) }, 3L shl attempt,TimeUnit.SECONDS)
                 return
             }
             log.warn("Push dispatch exhausted retries")
         }
-        queued.remove(ref.path)
+        queued.remove(key)
     }
 
     private fun dispatchIfNeeded(firestore: Firestore, doc: com.google.cloud.firestore.DocumentSnapshot) {
@@ -181,19 +228,39 @@ class FirebasePushRelay(
         val lifetime = pushLifetime(created,System.currentTimeMillis())
         if (lifetime == 0L) return // Never replay stale alerts when the relay restarts.
         if (doc.getBoolean("dispatched") == true) return
-        val circleId = doc.getString("circle")?.takeIf { it.isNotBlank() } ?: return
-        val subjectUid = doc.getString("subject")?.takeIf { it.isNotBlank() } ?: return
-        val type = doc.getString("type")?.takeIf { it in setOf("ARRIVED", "DEPARTED", "TRIP_START", "SOS", "RIDE_CHECK", "RIDE_REPLY") } ?: return
-        val eventId = doc.getString("eventId") ?: doc.id
-        val subjectName = doc.getString("subjectName").orEmpty()
-        val placeLabel = doc.getString("placeLabel").orEmpty()
-        val payload = PushPayload.from(eventId, type, subjectName, placeLabel, subjectUid)
-
+        val type=doc.getString("type") ?: return
+        val eventId=doc.getString("eventId") ?: doc.id
+        val recipients: List<String>
+        val payload: PushPayload
+        val path=doc.reference.path.split("/")
+        if (path.size==6 && path[0]=="wfUsers" && path[2]=="shares" && path[5]=="battery") {
+            val owner=path[1]
+            val viewer=path[3]
+            val ref=firestore.document("wfUsers/$owner/shares/$viewer")
+            val grant=ref.get().get(10,TimeUnit.SECONDS)
+            val state=ref.collection("power").document("latest").get().get(10,TimeUnit.SECONDS)
+            val id=doc.getString("id") ?: return
+            if (grant.getBoolean("shareBattery")!=true || id!=grant.getString("id") || id!=state.getString("id") ||
+                (grant.getTimestamp("until")?.toDate()?.time ?: Long.MAX_VALUE)<=System.currentTimeMillis()) return
+            val pct=state.getLong("percent") ?: return
+            val charging=state.getBoolean("charging") ?: return
+            if (!matchesPower(type,pct,charging)) return
+            val cid=firestore.document("wfUsers/$owner").get().get(10,TimeUnit.SECONDS).getString("circle") ?: return
+            if (firestore.document("wfUsers/$viewer").get().get(10,TimeUnit.SECONDS).getString("circle")!=cid) return
+            val name=firestore.document("wfCircles/$cid/members/$owner").get().get(10,TimeUnit.SECONDS).getString("name") ?: return
+            payload=PushPayload.from(eventId,type,name,pct.toString(),owner)
+            recipients=listOf(viewer)
+        } else {
+            val circleId=doc.getString("circle") ?: return
+            val subjectUid=doc.getString("subject") ?: return
+            if (type !in setOf("ARRIVED","DEPARTED","TRIP_START","TRIP_END","SOS","RIDE_CHECK","RIDE_REPLY","BATTERY_LOW","BATTERY_CRITICAL")) return
+            val observedMs = doc.getTimestamp("observedAt")?.toDate()?.time
+            payload=PushPayload.from(eventId,type,doc.getString("subjectName").orEmpty(),doc.getString("placeLabel").orEmpty(),subjectUid,observedMs)
+            recipients=firestore.document("wfCircles/$circleId").collection("members").get().get().documents.map { it.id }.filter { it!=subjectUid }
+        }
         try {
-            val members = firestore.document("wfCircles/$circleId").collection("members").get().get().documents
-            val recipientUids = members.map { it.id }.filter { it != subjectUid }
             val tokenRefs = mutableListOf<Pair<String, com.google.cloud.firestore.DocumentReference>>()
-            for (uid in recipientUids) {
+            for (uid in recipients) {
                 val devices = firestore.document("wfUsers/$uid").collection("devices").get().get().documents
                 devices.forEach { d ->
                     val token = d.getString("token")?.trim()
@@ -246,7 +313,7 @@ class FirebasePushRelay(
                     "dispatched" to true,
                     "dispatchedAt" to FieldValue.serverTimestamp(),
                     "deliveredTokens" to sentCount,
-                )
+                ), com.google.cloud.firestore.Precondition.updatedAt(doc.updateTime!!)
             ).get()
             log.info("FCM accepted {} device sends.", sentCount)
         } catch (e: Exception) {

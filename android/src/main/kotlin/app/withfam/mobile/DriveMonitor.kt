@@ -22,7 +22,7 @@ class DriveMonitor {
         }
         val previous=last
         if (previous!=null && time<=previous.at) return previous
-        val speed=(speedMps*3.6).roundToInt()
+        val speed = cleanSpeedKmh(speedMps, accuracy)
         val consecutive = previous!=null && time-previous.at in 1000L..45000L &&
             previous.speed>=20 && speed>=20
         val peak=if (consecutive) maxOf(previous!!.peak,speed) else speed
@@ -37,7 +37,7 @@ fun DriveCard() {
     val sharing=LiveLocationService.active.isNotEmpty()
     val reading=LiveLocationService.drive?.takeIf { sharing && now-it.at in -5000..45000 }
     Surface(Modifier.fillMaxWidth(), shape=RoundedCornerShape(24.dp)) {
-        Column(Modifier.padding(18.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(vertical=10.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text("Driving monitor",style=MaterialTheme.typography.titleMedium)
             when {
                 !sharing -> Text("Available while you share live location.")

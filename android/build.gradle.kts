@@ -39,8 +39,8 @@ android {
         applicationId = "app.withfam.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.5.0"
+        versionCode = 24
+        versionName = "0.6.12"
         resValue("string", "mapbox_access_token", mapboxAccessToken)
         buildConfigField("String", "MAP_PROVIDER", "\"$mapProvider\"")
     }
@@ -65,6 +65,11 @@ android {
 }
 kotlin { jvmToolchain(17) }
 dependencies {
+    implementation("io.github.rabehx:iconsax-compose-android:0.0.5") { isTransitive = false }
+    implementation("com.google.ai.edge.litert:litert:1.4.1")
+    implementation("androidx.credentials:credentials:1.5.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.5.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     implementation("com.google.firebase:firebase-auth:23.2.1")
     implementation("com.google.firebase:firebase-firestore:25.1.4")
     implementation("com.google.firebase:firebase-messaging:24.1.1")

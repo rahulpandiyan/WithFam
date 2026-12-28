@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,29 +88,40 @@ private fun currentCachedLocation(context: Context): android.location.Location? 
 }
 
 @Composable
-fun SavedPlacesCard(m: FamilyModel) {
+fun SavedPlacesCard(
+    m: FamilyModel,
+    onManagePlaces: (() -> Unit)? = null,
+    onAddPlace: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val places = m.places
     val myUid = m.currentUid
     val hasCircle = m.family?.id != null
     var label by rememberSaveable { mutableStateOf("") }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var removal by remember { mutableStateOf<CirclePlace?>(null) }
+    removal?.let { target ->
+        AlertDialog(onDismissRequest={removal=null},
+            title={Text("Remove " + target.label + "?")},
+            text={Text("This removes the place for everyone in your circle.")},
+            confirmButton={TextButton({removal=null; m.deletePlace(target.id)}) {Text("Remove",color=MaterialTheme.colorScheme.error)}},
+            dismissButton={TextButton({removal=null}) {Text("Cancel",color=MaterialTheme.colorScheme.onSurface)}})
+    }
     var saving by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
 
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    ModernCard {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Shared saved places", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text("Saved places", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Text(
-                    if (hasCircle) "Circle DB" else "Join circle",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (hasCircle && !m.placesRuleBlocked) androidx.compose.ui.graphics.Color(0xFF1F9D55) else colors.onSurfaceVariant,
+                    if (hasCircle) places.size.toString() + " / 20" else "Join circle",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hasCircle && !m.placesRuleBlocked) app.withfam.mobile.ui.WithFamTheme.colors.statusLive else colors.onSurfaceVariant,
                 )
             }
             Text(
-                if (hasCircle) "Synced across your circle in Firestore so everyone sees friendly labels like “At Home” or “At Office” (100 m zone). Only the person who adds a place can remove it."
+                if (hasCircle) "Everyone in your circle can see these places. Only the person who added a place can remove it."
                 else "Create or join a circle in Family first to share saved places with your family.",
                 color = colors.onSurfaceVariant,
                 fontSize = 13.sp,
@@ -123,7 +135,7 @@ fun SavedPlacesCard(m: FamilyModel) {
                     border = BorderStroke(1.dp, androidx.compose.ui.graphics.Color(0xFFD97706)),
                 ) {
                     Text(
-                        "Shared places need the updated Firestore rules deployed to your Firebase project before syncing.",
+                        "Places couldn’t sync. Check your circle access and try again.",
                         Modifier.padding(12.dp),
                         fontSize = 12.sp,
                         color = androidx.compose.ui.graphics.Color(0xFF92400E),
@@ -132,6 +144,25 @@ fun SavedPlacesCard(m: FamilyModel) {
             }
 
             if (hasCircle) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (onAddPlace != null) onAddPlace()
+                            else { adding = !adding; status = null }
+                        },
+                        modifier = Modifier.weight(1f),
+                        enabled = !saving && places.size < 20,
+                    ) {
+                        Text(if (adding && onAddPlace == null) "Cancel" else "+  Add a place", color = colors.onSurface)
+                    }
+                    if (onManagePlaces != null) {
+                        OutlinedButton(onClick = onManagePlaces) {
+                            Text("View all", color = colors.onSurface)
+                        }
+                    }
+                }
+            }
+            if (hasCircle && adding) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Home", "College", "Office").forEach { preset ->
                         OutlinedButton(
@@ -143,7 +174,7 @@ fun SavedPlacesCard(m: FamilyModel) {
                     }
                 }
 
-                OutlinedTextField(
+                FamField(
                     value = label,
                     onValueChange = { label = it.take(32) },
                     modifier = Modifier.fillMaxWidth(),
@@ -152,9 +183,14 @@ fun SavedPlacesCard(m: FamilyModel) {
                 )
 
                 Button(
+                    elevation = actionDepth(),
                     onClick = {
-                        val live = LiveLocationService.lastFix
-                        val loc = currentCachedLocation(context)
+                        val now = System.currentTimeMillis()
+                        val live = LiveLocationService.lastFix?.takeIf {
+                            now - it.time.toEpochMilli() in 0L..120000L && it.accuracy <= 100
+                        }
+                        val loc = currentCachedLocation(context)?.takeIf { now - it.time in 0L..120000L && it.accuracy <= 100 }
+
                         val lat = live?.lat ?: loc?.latitude
                         val lon = live?.lon ?: loc?.longitude
                         val acc = live?.accuracy?.toInt() ?: loc?.accuracy?.toInt()
@@ -169,6 +205,7 @@ fun SavedPlacesCard(m: FamilyModel) {
                                 if (ok) {
                                     status = "Saved \"$trimmed\" to your circle (±${acc ?: 0} m)."
                                     label = ""
+                                    adding = false
                                 } else {
                                     status = err
                                 }
@@ -179,7 +216,7 @@ fun SavedPlacesCard(m: FamilyModel) {
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     border = BorderStroke(1.dp, colors.outline),
                 ) {
-                    Text(if (saving) "Saving…" else "Save current location for circle")
+                    Text(if (saving) "Saving…" else "Save here · 100 m radius")
                 }
             }
 
@@ -205,12 +242,14 @@ fun SavedPlacesCard(m: FamilyModel) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
-                        color = colors.background,
+                        color = colors.surfaceContainerLow,
                     ) {
                         Row(
                             Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            androidx.compose.foundation.Image(painterResource(placeArt(place.label)),null,Modifier.size(48.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(place.label, fontWeight = FontWeight.Bold)
                                 Text(
@@ -226,7 +265,7 @@ fun SavedPlacesCard(m: FamilyModel) {
                                 )
                             }
                             if (canRemove) {
-                                TextButton(onClick = { m.deletePlace(place.id) }) {
+                                TextButton(onClick = { removal=place }) {
                                     Text("Remove", color = colors.error)
                                 }
                             }
@@ -235,5 +274,4 @@ fun SavedPlacesCard(m: FamilyModel) {
                 }
             }
         }
-    }
 }

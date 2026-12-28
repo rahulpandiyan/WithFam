@@ -57,8 +57,8 @@ data class PlaceEvent(
     val cycle: Int,
 )
 
-class ArrivalEngine(val place: SavedPlace) {
-    var presence: PlacePresence = PlacePresence.UNKNOWN
+class ArrivalEngine(val place: SavedPlace, recentlyInside: Boolean=false) {
+    var presence: PlacePresence = if (recentlyInside) PlacePresence.INSIDE else PlacePresence.UNKNOWN
         private set
     val hasPendingTransition: Boolean
         get() = candidate != null
@@ -69,6 +69,24 @@ class ArrivalEngine(val place: SavedPlace) {
     private var cycle: Int = 0
     private var anchor: GeoFix? = null
     private var stableCount = 0
+    private var exitStart: GeoFix?=null
+    val confirmingExit get() = exitStart!=null
+    private fun movingExit(fix: GeoFix, distance: Double, gap: Long?): Boolean {
+        if (!place.fastArrival || presence!=PlacePresence.INSIDE || fix.ageMillis !in 0..10000 ||
+            fix.accuracyMeters>25f || (fix.speedMps ?: 0.0) !in .8..75.0 ||
+            distance-fix.accuracyMeters<place.exitRadiusMeters) {
+            exitStart=null
+            return false
+        }
+        val first=exitStart
+        if (first==null || gap==null || gap !in 1..20000) {
+            exitStart=fix
+            return false
+        }
+        val initial=haversineMeters(first.lat,first.lon,place.lat,place.lon)
+        return fix.elapsedMillis-first.elapsedMillis>=8000 &&
+            distance-initial>=maxOf(8.0,fix.accuracyMeters.toDouble(),first.accuracyMeters.toDouble())
+    }
     val confirmingStop get() = anchor != null
 
     // Only shorten entry dwell for a tight cluster of fresh, slow fixes well inside.
@@ -93,6 +111,7 @@ class ArrivalEngine(val place: SavedPlace) {
     }
 
     private fun clearCandidate() {
+        exitStart=null
         anchor = null
         stableCount = 0
         candidate = null
@@ -136,6 +155,7 @@ class ArrivalEngine(val place: SavedPlace) {
         if (candidate != sampleZone || gapTooLarge || nonMonotonic) {
             clearCandidate()
             stableStop(fix,distance,null)
+            movingExit(fix,distance,null)
             candidate = sampleZone
             candidateStartElapsed = fix.elapsedMillis
             candidateLastElapsed = fix.elapsedMillis
@@ -143,7 +163,8 @@ class ArrivalEngine(val place: SavedPlace) {
             return null
         }
 
-        val fast = stableStop(fix,distance,lastElapsed?.let { fix.elapsedMillis-it })
+        val gap=lastElapsed?.let { fix.elapsedMillis-it }
+        val fast = stableStop(fix,distance,gap) || movingExit(fix,distance,gap)
         candidateLastElapsed = fix.elapsedMillis
         candidateCount += 1
 

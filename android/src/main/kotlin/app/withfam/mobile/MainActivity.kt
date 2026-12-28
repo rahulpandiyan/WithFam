@@ -1,12 +1,23 @@
 package app.withfam.mobile
 
+import io.github.rabehx.iconsax.Iconsax
+import io.github.rabehx.iconsax.outline.*
+import io.github.rabehx.iconsax.filled.*
+
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -17,14 +28,19 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -35,6 +51,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.withfam.mobile.ui.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -63,15 +80,32 @@ private fun parseDeepLink(intent: android.content.Intent?): NotificationDeepLink
 }
 
 class MainActivity : ComponentActivity() {
+    override fun onStart() {
+        super.onStart()
+        LiveLocationService.viewing(true)
+    }
+    override fun onStop() {
+        LiveLocationService.viewing(false)
+        super.onStop()
+    }
+
     private val model by viewModels<FamilyModel>()
     private var pendingDeepLink by mutableStateOf<NotificationDeepLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         WithFamNotifications.ensureChannels(this)
         pendingDeepLink = parseDeepLink(intent)
         setContent {
             WithFamTheme {
+                val lightBars = !isSystemInDarkTheme()
+                SideEffect {
+                    androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).apply {
+                        isAppearanceLightStatusBars = lightBars
+                        isAppearanceLightNavigationBars = lightBars
+                    }
+                }
                 LaunchedEffect(model.name, model.stop) {
                     if (model.name != null) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                         model.refresh()
@@ -105,7 +139,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class AppTab(val label: String) {
     MAP("Map"),
-    JOURNEYS("Journeys"),
+    JOURNEYS("Driving"),
     SAFETY("Safety"),
     FAMILY("Family"),
 }
@@ -119,7 +153,10 @@ private fun WithFamApp(
     onConsumeDeepLink: () -> Unit = {},
 ) {
     var tab by rememberSaveable(m.name) { mutableStateOf(AppTab.MAP) }
-    var focusedMemberId by remember { mutableStateOf<String?>(null) }
+    var settings by rememberSaveable(m.name) { mutableStateOf<PreferencePage?>(null) }
+    var placesRoute by remember(m.name) { mutableStateOf<PlacesRoute?>(null) }
+    var sosPracticeMode by remember(m.name) { mutableStateOf<Boolean?>(null) }
+    var focusedMemberId by remember(m.name) { mutableStateOf<String?>(null) }
     val rideState=RideGuard.ui
     if (rideState.deadline>0 && tab!=AppTab.SAFETY && m.name!=null) {
         AlertDialog(onDismissRequest={tab=AppTab.SAFETY},
@@ -133,6 +170,8 @@ private fun WithFamApp(
     LaunchedEffect(deepLink, m.name) {
         val link = deepLink ?: return@LaunchedEffect
         if (m.name == null) return@LaunchedEffect
+        settings = null
+        placesRoute = null
         tab = when (link.tab) {
             "safety" -> AppTab.SAFETY
             "journeys" -> AppTab.JOURNEYS
@@ -151,27 +190,70 @@ private fun WithFamApp(
         onConsumeDeepLink()
     }
 
-    if (m.name == null) {
-        Scaffold { inset ->
-            Column(
-                Modifier
-                    .padding(inset)
-                    .imePadding()
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                AppHeader(m)
-                Welcome(m)
+    if (m.name != null && m.family == null && rideState.deadline == 0L) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                verticalArrangement=Arrangement.spacedBy(18.dp, Alignment.CenterVertically)) {
+                Signature(Modifier.width(148.dp),isSystemInDarkTheme())
+                if (m.busy || m.error == null) {
+                    CircularProgressIndicator()
+                    Text("Opening your circle…")
+                } else {
+                    Text(m.error.orEmpty())
+                    Primary("Try again",true,m::refresh)
+                    if (m.stop==null && LiveLocationService.active.isEmpty()) TextButton(m::signOut) { Text("Sign out") }
+                }
             }
         }
+        return
+    }
+    if (m.name!=null && m.family!=null && m.family?.id==null && rideState.deadline==0L) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val setupStore = remember { context.getSharedPreferences("permission_setup",android.content.Context.MODE_PRIVATE) }
+        val uid = m.currentUid
+        var reviewed by remember(uid) { mutableStateOf(uid==null || setupStore.getBoolean(uid,false)) }
+        if(!reviewed && uid!=null) {
+            PermissionSetup(firstRun=true) {
+                setupStore.edit().putBoolean(uid,true).apply()
+                reviewed=true
+            }
+            return
+        }
+    }
+    if (m.name == null || (m.family != null && m.family?.id == null)) {
+        AccountFlow(m)
+        return
+    }
+
+    LaunchedEffect(rideState.deadline) { if (rideState.deadline > 0L) { settings = null; placesRoute = null; sosPracticeMode = null } }
+    sosPracticeMode?.let { practice ->
+        SosScreen(
+            m = m,
+            initialPractice = practice,
+            onOpenContacts = {
+                sosPracticeMode = null
+                settings = PreferencePage.Contacts
+            },
+        ) { sosPracticeMode = null }
+        return
+    }
+    placesRoute?.let { route ->
+        PlacesFlowHost(m, route) { placesRoute = null }
+        return
+    }
+    settings?.let { initial ->
+        SettingsScreen(m,initial,onPlaces={placesRoute=PlacesRoute.List}) { settings=null }
         return
     }
 
     if (tab == AppTab.MAP) {
         FullScreenMapScreen(
             m = m,
+            onSettings = { settings=PreferencePage.Home },
+            onPermissions = { settings=PreferencePage.Permissions },
+            onSharing = { settings=PreferencePage.Sharing },
+            onOpenPlaces = { route -> placesRoute = route },
+            onOpenSos = { sosPracticeMode = false },
             initialFocusId = focusedMemberId,
             onFocusConsumed = { focusedMemberId = null },
             onSelectTab = { tab = it },
@@ -181,6 +263,7 @@ private fun WithFamApp(
 
     val colors = MaterialTheme.colorScheme
     Scaffold(
+        containerColor = colors.surface,
         bottomBar = {
             CoralPopBottomBar(
                 selected = tab,
@@ -193,48 +276,61 @@ private fun WithFamApp(
     ) { inset ->
         Column(
             Modifier
-                .padding(inset)
+                .padding(bottom=inset.calculateBottomPadding())
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .imePadding()
                 .fillMaxSize()
                 .verticalScroll(key(tab) { rememberScrollState() })
-                .padding(horizontal = 22.dp, vertical = 16.dp),
+                .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            AppHeader(m)
-            m.stop?.let {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, colors.error),
-                ) {
-                    Row(
-                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Box(Modifier.fillMaxWidth()) {
+            when(tab) {
+                AppTab.JOURNEYS -> PageIntro("Driving","Your weekly report", R.drawable.wf_car)
+                AppTab.SAFETY -> PageIntro("Safety","SOS and emergency contacts", R.drawable.wf_shield)
+                AppTab.FAMILY -> PageIntro(m.family?.name ?: "Family",m.name.orEmpty() + "  ·  " + (m.family?.people.orEmpty().size + 1) + " in your circle", R.drawable.wf_home)
+                else -> Unit
+            }
+                Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=5.dp,end=14.dp)) {
+                    SettingsButton({settings=PreferencePage.Home})
+                }
+            }
+            Column(Modifier.padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                m.stop?.let {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, colors.error),
                     ) {
-                        Text(
-                            "Stopped on this phone. Waiting for server confirmation.",
-                            Modifier.weight(1f),
-                            color = colors.error,
-                            fontSize = 13.sp,
-                        )
-                        TextButton(onClick = m::refresh, enabled = !m.busy) {
-                            Text("Retry", color = colors.error, fontWeight = FontWeight.Bold)
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "Sharing stopped here. Waiting to confirm access was removed.",
+                                Modifier.weight(1f),
+                                color = colors.error,
+                                fontSize = 13.sp,
+                            )
+                            TextButton(onClick = m::refresh, enabled = !m.busy) {
+                                Text("Retry", color = colors.error, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
-            }
-            m.error?.let { err ->
-                DismissibleBanner(err, colors.error, onDismiss = m::clearError)
-            }
-            m.notice?.let { msg ->
-                DismissibleBanner(msg, colors.onSurface, onDismiss = m::clearNotice)
-            }
-            when (tab) {
-                AppTab.JOURNEYS -> JourneysScreen(m, onOpenFamily = { tab = AppTab.FAMILY })
-                AppTab.SAFETY -> SafetyScreen(m)
-                AppTab.FAMILY -> FamilyScreen(m)
-                AppTab.MAP -> Unit
+                m.error?.let { err ->
+                    DismissibleBanner(err, colors.error, onDismiss = m::clearError)
+                }
+                m.notice?.let { msg ->
+                    DismissibleBanner(msg, colors.onSurface, onDismiss = m::clearNotice)
+                }
+                when (tab) {
+                    AppTab.JOURNEYS -> JourneysScreen(m, onOpenFamily = { settings=PreferencePage.Sharing }, onRideSettings={settings=PreferencePage.Rides})
+                    AppTab.SAFETY -> SafetyScreen(m, onOpenSos = { sosPracticeMode = it }, onContacts = { settings = PreferencePage.Contacts })
+                    AppTab.FAMILY -> FamilyScreen(m,onManage={settings=PreferencePage.Sharing})
+                    AppTab.MAP -> Unit
+                }
             }
         }
     }
@@ -260,36 +356,15 @@ private fun DismissibleBanner(text: String, textColor: Color, onDismiss: () -> U
 }
 
 @Composable
-private fun AppHeader(m: FamilyModel) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Image(
-            painterResource(if (isSystemInDarkTheme()) R.drawable.withfam_dark else R.drawable.withfam),
-            "WithFam",
-            Modifier.width(136.dp),
-        )
-        if (m.name != null) OutlinedButton(m::refresh, enabled = !m.busy) {
-            Text("Refresh", color = colors.onSurface)
-        }
-    }
-}
-
-@Composable
 private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
-    val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
-    val barBg = if (dark) Color(0xFF1F1625) else Color(0xFFFFFFFF)
-    val border = if (dark) Color(0x26FFFFFF) else Color(0x16231725)
+    val wfColors = WithFamTheme.colors
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = barBg,
+        color = wfColors.navBarSurface,
         shadowElevation = 10.dp,
-        border = BorderStroke(0.5.dp, border),
+        border = BorderStroke(0.5.dp, wfColors.glassBorder),
     ) {
         Row(
             Modifier
@@ -300,16 +375,8 @@ private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
         ) {
             AppTab.entries.forEach { item ->
                 val active = item == selected
-                val tint = when {
-                    active && item == AppTab.SAFETY -> Color(0xFFB91C1C)
-                    active -> Ink
-                    else -> colors.onSurfaceVariant
-                }
-                val bg = when {
-                    active && item == AppTab.SAFETY -> Color(0xFFFEE2E2)
-                    active -> PeachAccent
-                    else -> Color.Transparent
-                }
+                val tint = if (active) colors.onSurface else colors.onSurfaceVariant
+                val bg = Color.Transparent
                 Surface(
                     onClick = { onSelect(item) },
                     modifier = Modifier.weight(1f),
@@ -317,16 +384,19 @@ private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
                     color = bg,
                 ) {
                     Column(
-                        Modifier.padding(vertical = 8.dp),
+                        Modifier.padding(vertical = 3.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        TabIcon(item, tint)
+                        Box(Modifier.width(52.dp).height(32.dp).background(if(active) Coral else Color.Transparent, CircleShape),
+                            contentAlignment=Alignment.Center) {
+                            TabIcon(item, active, if(active) Ink else tint)
+                        }
                         Text(
                             item.label,
                             fontFamily = Manrope,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             color = tint,
                         )
                     }
@@ -337,67 +407,30 @@ private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
 }
 
 @Composable
-private fun TabIcon(tab: AppTab, tint: Color) {
-    Canvas(Modifier.size(20.dp)) {
-        val w = size.width
-        val h = size.height
-        val stroke = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        when (tab) {
-            AppTab.MAP -> {
-                val pin = Path().apply {
-                    moveTo(w * 0.5f, h * 0.90f)
-                    cubicTo(w * 0.18f, h * 0.58f, w * 0.18f, h * 0.16f, w * 0.5f, h * 0.14f)
-                    cubicTo(w * 0.82f, h * 0.16f, w * 0.82f, h * 0.58f, w * 0.5f, h * 0.90f)
-                    close()
-                }
-                drawPath(pin, tint, style = stroke)
-                drawCircle(tint, w * 0.13f, Offset(w * 0.5f, h * 0.42f))
-            }
-            AppTab.JOURNEYS -> {
-                drawCircle(tint, w * 0.12f, Offset(w * 0.24f, h * 0.74f))
-                drawCircle(tint, w * 0.12f, Offset(w * 0.76f, h * 0.26f))
-                val route = Path().apply {
-                    moveTo(w * 0.34f, h * 0.74f)
-                    cubicTo(w * 0.70f, h * 0.74f, w * 0.30f, h * 0.26f, w * 0.66f, h * 0.26f)
-                }
-                drawPath(route, tint, style = stroke)
-            }
-            AppTab.SAFETY -> {
-                val shield = Path().apply {
-                    moveTo(w * 0.5f, h * 0.10f)
-                    lineTo(w * 0.84f, h * 0.24f)
-                    lineTo(w * 0.84f, h * 0.52f)
-                    cubicTo(w * 0.84f, h * 0.74f, w * 0.66f, h * 0.86f, w * 0.5f, h * 0.92f)
-                    cubicTo(w * 0.34f, h * 0.86f, w * 0.16f, h * 0.74f, w * 0.16f, h * 0.52f)
-                    lineTo(w * 0.16f, h * 0.24f)
-                    close()
-                }
-                drawPath(shield, tint, style = stroke)
-                drawLine(tint, Offset(w * 0.5f, h * 0.36f), Offset(w * 0.5f, h * 0.64f), strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.36f, h * 0.50f), Offset(w * 0.64f, h * 0.50f), strokeWidth = 1.9.dp.toPx(), cap = StrokeCap.Round)
-            }
-            AppTab.FAMILY -> {
-                drawCircle(tint, w * 0.16f, Offset(w * 0.36f, h * 0.32f), style = stroke)
-                drawCircle(tint, w * 0.13f, Offset(w * 0.70f, h * 0.38f), style = stroke)
-                val p1 = Path().apply {
-                    moveTo(w * 0.12f, h * 0.84f)
-                    cubicTo(w * 0.12f, h * 0.60f, w * 0.60f, h * 0.60f, w * 0.60f, h * 0.84f)
-                }
-                val p2 = Path().apply {
-                    moveTo(w * 0.62f, h * 0.82f)
-                    cubicTo(w * 0.64f, h * 0.64f, w * 0.88f, h * 0.64f, w * 0.88f, h * 0.82f)
-                }
-                drawPath(p1, tint, style = stroke)
-                drawPath(p2, tint, style = stroke)
-            }
-        }
+private fun TabIcon(tab: AppTab, active: Boolean, tint: Color) {
+    val res = when (tab) {
+        AppTab.MAP -> if (active) Iconsax.Filled.Location else Iconsax.Outline.Location
+        AppTab.JOURNEYS -> if (active) Iconsax.Filled.Car else Iconsax.Outline.Car
+        AppTab.SAFETY -> if (active) Iconsax.Filled.ShieldTick else Iconsax.Outline.ShieldTick
+        AppTab.FAMILY -> if (active) Iconsax.Filled.People else Iconsax.Outline.People
     }
+    Icon(
+        imageVector = res,
+        contentDescription = tab.label,
+        tint = tint,
+        modifier = Modifier.size(26.dp),
+    )
 }
 
 /** Sleek full-bleed map experience with floating frosted header, floating SOS pill & bottom sheet. */
 @Composable
 private fun FullScreenMapScreen(
     m: FamilyModel,
+    onSettings: () -> Unit,
+    onPermissions: () -> Unit,
+    onSharing: () -> Unit,
+    onOpenPlaces: (PlacesRoute) -> Unit = {},
+    onOpenSos: () -> Unit = {},
     initialFocusId: String? = null,
     onFocusConsumed: () -> Unit = {},
     onSelectTab: (AppTab) -> Unit,
@@ -406,8 +439,35 @@ private fun FullScreenMapScreen(
     val colors = MaterialTheme.colorScheme
     val mapState = rememberFamilyMapState(m)
     var follow by remember { mutableStateOf("all") }
-    var sheetExpanded by rememberSaveable { mutableStateOf(false) }
+    var section by rememberSaveable(m.family?.id) { mutableStateOf(0) }
+    var sheetExpanded by rememberSaveable { mutableStateOf(true) }
     var detailMemberId by remember { mutableStateOf<String?>(null) }
+    val sheetScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val availableHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+    val maxExpandDp = (availableHeight - 334.dp).coerceIn(122.dp, 620.dp)
+    val middle = (302.dp / maxExpandDp).coerceIn(0.55f, 1f)
+    var fullyOpen by rememberSaveable { mutableStateOf(false) }
+    val maxExpandPx = with(density) { maxExpandDp.toPx() }.coerceAtLeast(1f)
+    val sheetProgress = remember { Animatable(if (!sheetExpanded) 0f else if(fullyOpen) 1f else middle) }
+
+    fun snapSheet(expand: Boolean, full: Boolean = false) {
+        fullyOpen = full
+        sheetExpanded = expand
+        sheetScope.launch {
+            sheetProgress.animateTo(
+                targetValue = if (!expand) 0f else if(full) 1f else middle,
+                animationSpec = WithFamMotion.spatialSpring(),
+            )
+        }
+    }
+
+    val sheetDragState = rememberDraggableState { delta ->
+        sheetScope.launch {
+            val next = (sheetProgress.value - delta / maxExpandPx).coerceIn(0f, 1f)
+            sheetProgress.snapTo(next)
+        }
+    }
 
     LaunchedEffect(initialFocusId, mapState.pins) {
         val target = initialFocusId ?: return@LaunchedEffect
@@ -418,47 +478,63 @@ private fun FullScreenMapScreen(
         }
     }
 
-    val glass = if (dark) Color(0xE8231926) else Color(0xECFFF5F3)
-    val sheetBg = if (dark) Color(0xFF17111D) else Color(0xFFFFF5F3)
-    val pillBorder = if (dark) Color(0x2EFFFFFF) else Color(0x18231725)
-    val sheetHeight = if (sheetExpanded) 370.dp else 258.dp
+    val wfColors = WithFamTheme.colors
+    val glass = wfColors.glassSurface
+    val sheetBg = wfColors.sheetSurface
+    val pillBorder = wfColors.glassBorder
+    val collapsedSheetHeight = 64.dp
+    val sheetHeight = collapsedSheetHeight + (maxExpandDp * sheetProgress.value)
     val navBarHeight = 64.dp
 
     val inset = WindowInsets.systemBars.asPaddingValues()
     val topBarClearance = inset.calculateTopPadding() + 74.dp
-    val bottomClearance = sheetHeight + navBarHeight + inset.calculateBottomPadding()
+    val bottomClearance = (if (sheetExpanded) collapsedSheetHeight + maxExpandDp * (if (fullyOpen) 1f else middle) else collapsedSheetHeight) + navBarHeight + inset.calculateBottomPadding()
 
     val detailPerson = detailMemberId?.let { id -> mapState.members.find { it.id == id } }
     val detailPin = detailMemberId?.let { id -> mapState.pins.find { it.subject == id } }
     val selfPin = mapState.pins.find { it.subject == "self" }
     val showingDetail = detailPerson != null && detailPin != null
-    BackHandler(showingDetail) {
-        detailMemberId = null
-        follow = "all"
+    BackHandler(showingDetail || sheetExpanded) {
+        if (showingDetail) {
+            detailMemberId = null
+            follow = "all"
+        } else {
+            snapSheet(false)
+        }
     }
 
     val screenHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+    val controlsBottomPad = sheetHeight + navBarHeight + inset.calculateBottomPadding()
     val mapBottomPad = if (showingDetail) {
-        (screenHeight * 0.62f) + 12.dp
+        val peek = if (detailPerson!!.id == "self") 0.255f else 0.33f
+        (screenHeight * peek) + 12.dp
     } else bottomClearance
 
     Box(Modifier.fillMaxSize()) {
         FullScreenFamilyMap(
             state = mapState,
-            follow = if (showingDetail) detailPerson!!.id else follow,
+            follow = follow,
             select = { id ->
                 follow = id
                 if (id.isNotEmpty() && id != "all") detailMemberId = id
+                if (id.isEmpty() && detailMemberId == null && sheetExpanded) snapSheet(false)
             },
             topOverlayPadding = topBarClearance,
             bottomOverlayPadding = mapBottomPad,
+            controlsBottomPadding = controlsBottomPad,
             showControls = !showingDetail,
             modifier = Modifier.fillMaxSize(),
         )
 
         if (showingDetail) {
+            val viewable = mapState.members.filter { member -> mapState.pins.any { it.subject == member.id } }
+            val currentIdx = viewable.indexOfFirst { it.id == detailPerson!!.id }.coerceAtLeast(0)
             val age = ((mapState.now - detailPin!!.time.toEpochMilli()) / 1000).coerceAtLeast(0)
+            key(detailPerson!!.id) {
             MemberDetailOverlay(
+                members = viewable,
+                onRecenter = { follow = detailPerson.id },
+                detached = follow.isEmpty(),
                 m = m,
                 person = detailPerson!!,
                 pin = detailPin,
@@ -474,7 +550,18 @@ private fun FullScreenMapScreen(
                     detailMemberId = null
                     follow = "all"
                 },
+                memberIndex = currentIdx,
+                memberCount = viewable.size,
+                onSwipeMember = { step ->
+                    if (viewable.size > 1) {
+                        val nextIdx = (currentIdx + step + viewable.size) % viewable.size
+                        val nextId = viewable[nextIdx].id
+                        follow = nextId
+                        detailMemberId = nextId
+                    }
+                },
             )
+            }
             return@Box
         }
 
@@ -486,57 +573,125 @@ private fun FullScreenMapScreen(
                 .padding(top = inset.calculateTopPadding() + 8.dp, start = 14.dp, end = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = glass,
-                border = BorderStroke(1.dp, pillBorder),
-                shadowElevation = 6.dp,
-            ) {
-                Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    AppHeader(m)
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                Surface(shape=CircleShape,color=Coral,shadowElevation=5.dp,border=BorderStroke(1.dp,Ink)) {
+                    Signature(Modifier.width(154.dp).height(48.dp).padding(horizontal=5.dp))
                 }
+                Spacer(Modifier.weight(1f))
+                Surface(onClick=m::refresh,enabled=!m.busy,color=wfColors.glassSurface,contentColor=colors.onSurface,shape=CircleShape,shadowElevation=6.dp,modifier=Modifier.size(52.dp)) {
+                    Box(contentAlignment=Alignment.Center) {
+                        Icon(Iconsax.Outline.Refresh,"Refresh",Modifier.size(23.dp),tint=colors.onSurface)
+                    }
+                }
+                SettingsButton(onSettings,floating=true)
             }
             m.stop?.let {
-                FloatingBanner("Stopped on this phone. Confirming removal with server…", colors.error, glass, pillBorder, actionLabel = "Retry", onAction = m::refresh)
+                FloatingBanner("Sharing stopped here. Checking that access was removed…", colors.error, glass, pillBorder, actionLabel = "Retry", onAction = m::refresh)
             }
             m.error?.let { FloatingBanner(it, colors.error, glass, pillBorder, actionLabel = "×", onAction = m::clearError) }
             m.notice?.let { FloatingBanner(it, colors.onSurface, glass, pillBorder, actionLabel = "×", onAction = m::clearNotice) }
+        }
+
+        // Floating live speed pill (only visible while someone is moving >= 5 km/h after noise filtering).
+        val movingMember = remember(mapState.pins, mapState.members, mapState.now) {
+            mapState.pins.mapNotNull { pin ->
+                val age = (mapState.now - pin.time.toEpochMilli()) / 1000L
+                if (age !in 0..90) return@mapNotNull null
+                val kmh = cleanSpeedKmh(pin.speed, pin.accuracy.toFloat())
+                if (kmh < 5) return@mapNotNull null
+                val name = mapState.members.find { it.id == pin.subject }?.name ?: return@mapNotNull null
+                Triple(pin.subject, name, kmh)
+            }.maxByOrNull { it.third }
+        }
+        movingMember?.let { (memberId, name, kmh) ->
             Surface(
-                onClick = { onSelectTab(AppTab.SAFETY) },
-                shape = RoundedCornerShape(50),
-                color = if (dark) Color(0xFF3A161D) else Color(0xFFFFFFFF),
-                contentColor = Color(0xFFB91C1C),
-                border = BorderStroke(1.5.dp, Color(0xFFB91C1C)),
-                shadowElevation = 5.dp,
+                onClick = {
+                    follow = memberId
+                    detailMemberId = memberId
+                },
+                shape = CircleShape,
+                color = wfColors.glassSurface,
+                contentColor = colors.onSurface,
+                shadowElevation = 7.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 14.dp, bottom = controlsBottomPad + 74.dp)
+                    .height(44.dp),
             ) {
                 Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    Modifier.padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(Modifier.size(8.dp).background(Color(0xFFB91C1C), CircleShape))
-                    Text("SOS", fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Box(Modifier.size(8.dp).background(wfColors.statusLive, CircleShape))
+                    Icon(Iconsax.Outline.Car, null, Modifier.size(18.dp), tint = colors.onSurface)
+                    Text("$name · $kmh km/h", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
 
-        // Collapsible bottom sheet + anchored 4-tab Coral Pop bottom bar
+        // Larger thumb-friendly SOS pill anchored bottom-left, gliding right above the bottom sheet.
+        val sosTint = wfColors.statusAlert
+        Surface(
+            onClick = onOpenSos,
+            shape = CircleShape,
+            color = wfColors.statusAlertBg,
+            contentColor = sosTint,
+            border = BorderStroke(1.5.dp, sosTint),
+            shadowElevation = 7.dp,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 14.dp, bottom = controlsBottomPad + 14.dp)
+                .height(52.dp),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Iconsax.Outline.Danger,
+                    contentDescription = "SOS",
+                    tint = sosTint,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text("SOS", fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            }
+        }
+
+        // Pull-to-expand bottom sheet + anchored 4-tab Coral Pop bottom bar
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            val dragModifier = Modifier.draggable(
+                orientation = Orientation.Vertical,
+                state = sheetDragState,
+                onDragStopped = { velocity ->
+                    val at = sheetProgress.value
+                    when {
+                        velocity < -300f -> snapSheet(true, sheetExpanded || at > middle)
+                        velocity > 300f -> snapSheet(fullyOpen && at > middle / 2)
+                        else -> snapSheet(at > middle / 2, at > (1f + middle) / 2)
+                    }
+                },
+            )
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .shadow(16.dp, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                    .animateContentSize(),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    .shadow(16.dp, RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
+                    .then(dragModifier),
+                shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
                 color = sheetBg,
-                border = BorderStroke(1.dp, pillBorder),
             ) {
-                Column(Modifier.fillMaxWidth().heightIn(max = sheetHeight)) {
+                Column(Modifier.fillMaxWidth()) {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .clickable { sheetExpanded = !sheetExpanded }
-                            .padding(top = 10.dp, bottom = 8.dp, start = 20.dp, end = 20.dp),
+                            .clickable(onClickLabel = if (sheetExpanded) "Collapse circle" else "Expand circle") { snapSheet(!sheetExpanded) }
+                            .padding(
+                                top = 10.dp,
+                                bottom = if (sheetProgress.value > 0.05f) 8.dp else 14.dp,
+                                start = 20.dp,
+                                end = 20.dp,
+                            ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -549,9 +704,9 @@ private fun FullScreenMapScreen(
                         val f = m.family
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                f?.name ?: "Family map",
+                                f?.name ?: "My circle",
                                 Modifier.weight(1f),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium, fontSize=22.sp, maxLines=1, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             )
                             if (f?.id != null) {
                                 Row(
@@ -560,12 +715,12 @@ private fun FullScreenMapScreen(
                                 ) {
                                     Box(
                                         Modifier.size(8.dp).background(
-                                            if (m.connected) Color(0xFF1F9D55) else Color(0xFFD97706),
+                                            if (m.connected) wfColors.statusLive else wfColors.statusWarning,
                                             CircleShape,
                                         )
                                     )
                                     Text(
-                                        if (m.connected) "Connected" else "Reconnecting…",
+                                        if (m.connected) if (f.people.isEmpty()) "Only you" else (f.people.size + 1).toString() + " members" else "Connecting…",
                                         fontSize = 12.sp,
                                         color = colors.onSurfaceVariant,
                                     )
@@ -574,94 +729,114 @@ private fun FullScreenMapScreen(
                         }
                     }
 
-                    Column(
+                    if (sheetProgress.value > 0.005f) Column(
                         Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 18.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                            .height(maxExpandDp * sheetProgress.value)
+                            .clipToBounds()
+                            .graphicsLayer { alpha = (sheetProgress.value * 3f).coerceIn(0f, 1f) }
+                            .verticalScroll(key(section) { rememberScrollState() })
+                            .padding(horizontal = 18.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        val peers = m.family?.people.orEmpty()
-                        if (peers.isEmpty()) {
-                            Text(
-                                "When someone shares with you, their pin will appear here.",
-                                color = colors.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                        CircleTabs(listOf("People", "Places", "Nearby"), section) {
+                            if(it==1) onOpenPlaces(PlacesRoute.List) else {
+                                section=it
+                                if (it==2) snapSheet(true, true)
+                                else if (fullyOpen) snapSheet(true)
+                            }
                         }
-                        mapState.members.forEach { member ->
-                            val p = mapState.pins.find { it.subject == member.id }
-                            if (member.id == "self" && !mapState.granted) {
-                                PrimaryShowMe(mapState.requestLocation)
-                            } else if (p == null) {
+                        if (section == 2) {
+                            Spacer(Modifier.height(8.dp))
+                            FamilyNearby(mapState, onPlaces = { onOpenPlaces(PlacesRoute.List) },
+                                onMember = { id -> follow = id; detailMemberId = id })
+                            LateArrivalsCard(m.lateArrivalAlerts, m.family?.people.orEmpty())
+                        } else {
+                            val peers = m.family?.people.orEmpty()
+                            if (peers.isEmpty()) {
                                 Text(
-                                    member.name + " · " + when {
-                                        member.id == "self" -> "Waiting for location. Check device location settings."
-                                        m.error != null -> "Couldn’t refresh"
-                                        member.sharesLocation -> "Sharing enabled · Waiting for a recent fix"
-                                        else -> "Not sharing with you"
-                                    },
+                                    "When someone shares with you, their pin will appear here.",
                                     color = colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
-                            } else {
-                                val age = ((mapState.now - p.time.toEpochMilli()) / 1000).coerceAtLeast(0)
-                                val matchedPlace = m.matchPlace(p.lat, p.lon)
-                                key(member.id) {
-                                    MemberRow(member, p, age, follow == member.id, matchedPlace) {
-                                        follow = member.id
-                                        detailMemberId = member.id
-                                    }
-                                }
                             }
-                        }
-
-                        val f = m.family
-                        if (f != null) {
-                            Spacer(Modifier.height(2.dp))
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                if (f.grants.isNotEmpty()) {
-                                    val active = LiveLocationService.active
-                                    val sharingLabel = if (active.isEmpty()) "Sharing paused"
-                                    else "Sharing with " + f.people
-                                        .filter { p -> f.grants.any { it.viewer == p.id && it.id in active } }
-                                        .joinToString { it.name }
-                                    Text(
-                                        sharingLabel,
-                                        Modifier.weight(1f),
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                    OutlinedButton(
-                                        onClick = { m.stopSharing() },
-                                        enabled = m.stop == null,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    ) {
-                                        Text("Stop", fontSize = 12.sp, color = colors.error, fontWeight = FontWeight.Bold)
+                            mapState.members.forEach { member ->
+                                val p = mapState.pins.find { it.subject == member.id }
+                                if (member.id == "self" && !mapState.granted) {
+                                    PrimaryShowMe(onPermissions)
+                                } else if (p == null) {
+                                    Surface(color = colors.surface) {
+                                        Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
+                                            horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                                            Avatar(member, wfColors.selfAccent, 52.dp)
+                                            Column(Modifier.weight(1f)) {
+                                                Text(member.name, style=MaterialTheme.typography.titleMedium, fontSize=17.sp)
+                                                Text(when {
+                                                    member.id == "self" -> "Waiting for your location"
+                                                    m.error != null -> "Couldn’t refresh"
+                                                    member.sharesLocation -> "Waiting for a fresh location"
+                                                    else -> "Not sharing with you"
+                                                },style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                                            }
+                                            FamilyCall(member)
+                                        }
                                     }
                                 } else {
-                                    Text(
-                                        if (f.id == null) "Create or join a circle to start"
-                                        else "Not sharing your location",
-                                        Modifier.weight(1f),
-                                        fontSize = 13.sp,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = { onSelectTab(AppTab.FAMILY) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    Text(if (f.id == null) "Set up" else "Manage", fontSize = 12.sp, color = colors.onSurface, fontWeight = FontWeight.Bold)
+                                    val age = ((mapState.now - p.time.toEpochMilli()) / 1000).coerceAtLeast(0)
+                                    val matchedPlace = m.matchPlace(p.lat, p.lon)
+                                    val arrivedAt = m.staySince(member.id, p, matchedPlace)
+                                    key(member.id) {
+                                        MemberRow(member, p, age, follow == member.id, matchedPlace, arrivedAt) {
+                                            follow = member.id
+                                            detailMemberId = member.id
+                                        }
+                                    }
                                 }
                             }
-                            Spacer(Modifier.height(8.dp))
+
+                            val f = m.family
+                            val sharingOff = f != null && (f.id == null || f.grants.isEmpty() || LiveLocationService.active.isEmpty())
+                            if (sharingOff) {
+                                Spacer(Modifier.height(8.dp))
+                                Surface(
+                                    onClick = onSharing,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = wfColors.statusWarning.copy(alpha = 0.12f),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(Iconsax.Outline.LocationSlash, null, Modifier.size(20.dp), tint = wfColors.statusWarning)
+                                        Text(
+                                            when {
+                                                f?.id == null -> "Create or join a circle to start"
+                                                f.grants.isEmpty() -> "Your location is off"
+                                                else -> "Location sharing is paused"
+                                            },
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = wfColors.statusWarning,
+                                        )
+                                        Text(if (f?.id == null) "Set up" else "Turn on", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { onSelectTab(AppTab.FAMILY) },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                shape = CircleShape,
+                            ) {
+                                Icon(Iconsax.Outline.UserAdd, null, Modifier.size(20.dp), tint = colors.onSurface)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Invite family", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
+                            }
                         }
+                        Spacer(Modifier.height(8.dp))
                     }
                 }
             }
@@ -701,14 +876,14 @@ private fun FloatingBanner(
 }
 
 @Composable
-private fun Primary(label: String, enabled: Boolean, click: () -> Unit) {
+internal fun Primary(label: String, enabled: Boolean, click: () -> Unit) {
     Button(
         click,
-        Modifier.fillMaxWidth().heightIn(min = 54.dp),
+        Modifier.fillMaxWidth().heightIn(min = 52.dp),
         enabled = enabled,
-        border = if (enabled) BorderStroke(1.5.dp, Ink) else null,
+        shape = MaterialTheme.shapes.medium,
         colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-    ) { Text(label, style = MaterialTheme.typography.titleMedium) }
+    ) { Text(label, style = MaterialTheme.typography.titleSmall) }
 }
 
 @Composable
@@ -716,110 +891,15 @@ private fun Heading(text: String) = Text(text, style = MaterialTheme.typography.
 
 @Composable
 private fun Panel(content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
-        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
-    }
+    ModernCard(content = content)
 }
 
 @Composable
-private fun Welcome(m: FamilyModel) {
-    val signup = m.creating
-    var email by rememberSaveable { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var alias by rememberSaveable { mutableStateOf("") }
-    var adult by rememberSaveable { mutableStateOf(false) }
-    Landscape()
-    Heading("Your family, on one map.")
-    Text(if (signup) "New here? Create your own account with an email you can verify." else "Sign in with your verified WithFam account.")
-    OutlinedButton({ m.toggleAuth(); password = "" }, enabled = !m.busy, modifier = Modifier.fillMaxWidth()) {
-        Text(if (signup) "Already registered? Sign in" else "Create a new account", color = MaterialTheme.colorScheme.onSurface)
-    }
-    OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Email") })
-    OutlinedTextField(
-        password,
-        { password = it },
-        Modifier.fillMaxWidth(),
-        singleLine = true,
-        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-        label = { Text("Password") },
-    )
-    if (signup) {
-        OutlinedTextField(
-            alias,
-            { alias = it.take(32) },
-            Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("Display name") },
-            shape = RoundedCornerShape(16.dp),
-        )
-        Row(
-            Modifier.fillMaxWidth().toggleable(adult, role = Role.Checkbox) { adult = it }.heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Checkbox(adult, null)
-            Text("I’m 18 or older. I understand my chosen recipients can see my shared location.")
-        }
-    }
-    m.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    m.notice?.let { Text(it) }
-    Primary(
-        if (m.busy) "Connecting…" else if (signup) "Create account" else "Sign in",
-        !m.busy && email.contains("@") && password.length >= 6 && (!signup || (adult && alias.isNotBlank())),
-    ) {
-        m.authenticate(email.trim(), password, if (signup) alias.trim() else null)
-        password = ""
-    }
-    Text("Use at least 6 characters for your password. Verify your email before signing in.")
-}
-
-@Composable
-private fun FamilyScreen(m: FamilyModel) {
-    var selected by remember { mutableStateOf<Person?>(null) }
-    var shareAll by remember { mutableStateOf(false) }
-    var ongoing by remember { mutableStateOf(true) }
-    var explain by remember { mutableStateOf(false) }
+internal fun FamilyScreen(m: FamilyModel, sharingOnly:Boolean=false, onManage:()->Unit={}, onPermissions:()->Unit={}) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val request = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        val notifOk = android.os.Build.VERSION.SDK_INT < 33 ||
-            context.getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() == true
-        if (context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == 0 && notifOk) {
-            if (ongoing && !backgroundAllowed(context)) explain = true
-            if (shareAll) {
-                m.shareWithCircle(ongoing)
-            } else {
-                selected?.let { m.share(it, ongoing) }
-            }
-        } else {
-            m.health = "Permission declined. Enable precise location and notifications to share."
-        }
-        selected = null
-        shareAll = false
+    fun startSharing(action:()->Unit) {
+        if (context.sharingReady()) action() else onPermissions()
     }
-    val background = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { explain = false }
-    if (explain) AlertDialog(
-        onDismissRequest = { explain = false },
-        title = { Text("Keep sharing after a restart?") },
-        text = { Text("WithFam uses precise location even when closed to update the people you selected. To resume after a restart, choose Permissions → Location → Allow all the time. You can stop sharing from the notification or Family.") },
-        confirmButton = {
-            TextButton(onClick = {
-                explain = false
-                if (android.os.Build.VERSION.SDK_INT >= 30) {
-                    context.startActivity(
-                        android.content.Intent(
-                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            android.net.Uri.parse("package:${context.packageName}"),
-                        )
-                    )
-                } else background.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
-            }) { Text("Location settings", color = MaterialTheme.colorScheme.onSurface) }
-        },
-        dismissButton = { TextButton({ explain = false }) { Text("Later", color = MaterialTheme.colorScheme.onSurface) } },
-    )
     val f = m.family
     if (f == null) {
         Panel {
@@ -845,58 +925,86 @@ private fun FamilyScreen(m: FamilyModel) {
     }
     val ready = !m.busy && m.stop == null
     if (f.id == null) {
-        var title by rememberSaveable { mutableStateOf("") }
-        var code by rememberSaveable { mutableStateOf("") }
-        Heading("Your circle")
-        Text("Create a circle on one phone. On the other phone, join with its invitation code. Members see your display name. Sharing starts only when you choose a recipient.")
-        Panel {
-            OutlinedTextField(title, { title = it.take(48) }, Modifier.fillMaxWidth(), label = { Text("Circle name") }, singleLine = true)
-            Primary("Create circle", ready && title.isNotBlank()) { m.create(title.trim()) }
+        CircleSetup(m)
+        return
+    }
+
+    if (!sharingOnly) {
+        ModernCard {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Image(painterResource(R.drawable.wf_invite), null, Modifier.size(48.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Invite family", style = MaterialTheme.typography.titleMedium)
+                    Text("One person per code · Valid for 7 days", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (f.people.isEmpty()) Text("Invite another adult to join your circle. Only share the code with the intended person.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (m.invite == null) Primary("Create invitation", ready, m::generate)
+            m.invite?.let { code ->
+                val clipboard = LocalClipboardManager.current
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Your invitation code", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SelectionContainer { Text(code, style = MaterialTheme.typography.headlineSmall) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { clipboard.setText(AnnotatedString(code)) },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
+                            ) { Text("Copy code", style = MaterialTheme.typography.labelLarge) }
+                            OutlinedButton({ m.invite = null }) { Text("Hide", color = MaterialTheme.colorScheme.onSurface) }
+                        }
+                    }
+                }
+            }
         }
-        Panel {
-            OutlinedTextField(code, { code = it.trim().take(64) }, Modifier.fillMaxWidth(), label = { Text("Invitation code") })
-            val id = runCatching { UUID.fromString(code) }.getOrNull()
-            Primary("Join circle", ready && id != null) { m.join(id!!) }
-        }
-        OutlinedButton(m::signOut, enabled = ready) {
-            Text("Sign out", color = MaterialTheme.colorScheme.onSurface)
+
+        ModernCard {
+            Text("Who can see me", style = MaterialTheme.typography.titleMedium)
+            if (f.people.isEmpty()) Text("When someone joins, you can choose whether to share your location.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            f.people.forEachIndexed { idx, person ->
+                if (idx > 0) HorizontalDivider(color = WithFamTheme.colors.glassBorder)
+                val grant = f.grants.find { it.viewer == person.id }
+                val activeNow = grant != null && grant.id in LiveLocationService.active
+                Row(
+                    Modifier.fillMaxWidth().clickable(onClick = onManage).padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Avatar(person, WithFamTheme.colors.selfAccent, 46.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(person.name, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            when {
+                                grant == null -> "Not sharing"
+                                !activeNow -> "Sharing paused"
+                                grant.battery -> "Location and battery"
+                                else -> "Location only"
+                            },
+                            color = if (activeNow) WithFamTheme.colors.statusLive else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    FamilyCall(person)
+                    Icon(Iconsax.Outline.ArrowRight2, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            if (f.people.isNotEmpty()) OutlinedButton(onManage, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text("Manage sharing", color = MaterialTheme.colorScheme.onSurface)
+            }
         }
         return
     }
-    Heading(f.name.orEmpty())
-    Text("${m.name} (you) · ${f.people.size + 1} members")
-
-    Text("My profile", style = MaterialTheme.typography.titleMedium)
-    Panel {
-        PhotoSettings(m, f)
-        val canSignOut = f.grants.isEmpty() && LiveLocationService.active.isEmpty()
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(m::signOut, enabled = ready && canSignOut) {
-                Text("Sign out", color = if (canSignOut) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (!canSignOut) {
-                Text("Stop sharing first to sign out", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-
-    Text("Circle & invites", style = MaterialTheme.typography.titleMedium)
-    if (f.grants.any { it.until == null } && !backgroundAllowed(context)) {
-        OutlinedButton({ explain = true }) { Text("Set up all-time access", color = MaterialTheme.colorScheme.onSurface) }
-    }
-    if (f.people.isEmpty()) Text("Invite another adult to join your circle. Only share the code with the intended person.")
-    if (m.invite == null) Primary("Create invitation", ready, m::generate)
-    m.invite?.let { code ->
-        val clipboard = LocalClipboardManager.current
-        Panel {
-            Text("Single use · Valid for 7 days")
-            SelectionContainer { Text(code) }
-            Primary("Copy code", true) { clipboard.setText(AnnotatedString(code)) }
-            OutlinedButton({ m.invite = null }) { Text("Hide code", color = MaterialTheme.colorScheme.onSurface) }
-        }
+    if (f.people.isEmpty()) {
+        ModernCard { Text("Invite someone from Family to start sharing.", style = MaterialTheme.typography.bodyMedium) }
+        return
     }
     if (f.people.isNotEmpty()) {
-        Text("Location sharing", style = MaterialTheme.typography.titleMedium)
+        Text("People you choose can see your precise location, speed and direction, even when the app is closed. We store your latest location online and show it for up to 15 minutes.", style=MaterialTheme.typography.bodyMedium)
         val everyoneActive = f.people.all { person ->
             val g = f.grants.find { it.viewer == person.id }
             g != null && g.id in LiveLocationService.active
@@ -904,17 +1012,12 @@ private fun FamilyScreen(m: FamilyModel) {
         if (!everyoneActive) {
             Panel {
                 Text(
-                    "Share with all ${f.people.size} ${if (f.people.size == 1) "member" else "members"} in ${f.name.orEmpty()} at once (battery sharing included). You can still pause any person below.",
+                    "Sharing with everyone also shares your battery level. You can change this for each person below.",
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Primary("Share with whole circle", ready) {
-                    shareAll = true
-                    selected = null
-                    ongoing = true
-                    val required = mutableListOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION)
-                    if (android.os.Build.VERSION.SDK_INT >= 33) required.add(android.Manifest.permission.POST_NOTIFICATIONS)
-                    request.launch(required.toTypedArray())
+                Primary("Share with everyone", ready) {
+                    startSharing { m.shareWithCircle(true) }
                 }
             }
         }
@@ -933,7 +1036,8 @@ private fun FamilyScreen(m: FamilyModel) {
             else -> MaterialTheme.colorScheme.onSurfaceVariant
         }
         Panel {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                Avatar(person,Ink,42.dp)
                 Text(person.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 Surface(
                     shape = RoundedCornerShape(50),
@@ -949,15 +1053,7 @@ private fun FamilyScreen(m: FamilyModel) {
                 }
             }
             if (grant == null || grant.id !in LiveLocationService.active) {
-                Text("Share precise GPS with ${person.name} even when WithFam is closed. Stop anytime from the notification. Includes speed and direction when available. Last point visible for up to 15 minutes. Your latest location is stored in Firebase.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (m.health.contains("declined")) Text(m.health, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
-                fun begin(continuous: Boolean) {
-                    selected = person
-                    ongoing = continuous
-                    val required = mutableListOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION)
-                    if (android.os.Build.VERSION.SDK_INT >= 33) required.add(android.Manifest.permission.POST_NOTIFICATIONS)
-                    request.launch(required.toTypedArray())
-                }
+                fun begin(continuous: Boolean) = startSharing { m.share(person,continuous) }
                 Primary(if (grant == null) "Share until I turn it off" else "Resume sharing", ready) {
                     begin(grant?.until == null)
                 }
@@ -966,17 +1062,15 @@ private fun FamilyScreen(m: FamilyModel) {
                 }
             }
             if (grant != null) {
-                Text("Precise location · ${grant.until?.let { "Until ${stamp.format(it)}" } ?: "Until stopped"}")
+                Text(grant.until?.let { "Sharing until ${stamp.format(it)}" } ?: "Sharing until you stop",style=MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Share my battery percentage with ${person.name}", Modifier.weight(1f))
+                    Text("Battery level, charging and low battery alerts", Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
                     Switch(checked = grant.battery, onCheckedChange = { m.shareBattery(grant, it) }, enabled = ready)
                 }
                 OutlinedButton({ m.stopSharing(grant.id) }, enabled = m.stop == null) {
-                    Text("Remove access", color = MaterialTheme.colorScheme.error)
+                    Text("Stop sharing", color = MaterialTheme.colorScheme.error)
                 }
             }
         }
     }
-    Text("Phone health", style = MaterialTheme.typography.titleMedium)
-    LocationHealthCard()
 }

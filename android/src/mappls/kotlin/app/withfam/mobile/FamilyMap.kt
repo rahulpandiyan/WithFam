@@ -1,5 +1,9 @@
 package app.withfam.mobile
 
+import io.github.rabehx.iconsax.Iconsax
+import io.github.rabehx.iconsax.outline.*
+import io.github.rabehx.iconsax.filled.*
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -13,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -25,6 +30,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.withfam.mobile.ui.Coral
 import app.withfam.mobile.ui.Ink
 import app.withfam.mobile.ui.Manrope
+import app.withfam.mobile.ui.WithFamTheme
 import com.mappls.sdk.geojson.Feature
 import com.mappls.sdk.geojson.FeatureCollection
 import com.mappls.sdk.geojson.Point
@@ -60,6 +66,7 @@ fun FullScreenFamilyMap(
     select: (String) -> Unit,
     topOverlayPadding: Dp,
     bottomOverlayPadding: Dp,
+    controlsBottomPadding: Dp = bottomOverlayPadding,
     showControls: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -71,9 +78,13 @@ fun FullScreenFamilyMap(
     val fixes = state.pins
     val members = state.members
     val now = state.now
+    val places = state.places
     val pins = fixes.map { key(it.subject) { movingPin(it) } }
     val deviceHeading = rememberDeviceHeading()
     var tilt3d by remember { mutableStateOf(false) }
+    var showViewMenu by remember { mutableStateOf(false) }
+    var selectedStyleName by remember { mutableStateOf<String?>(null) }
+    var availableStyles by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
     var mapReady by remember { mutableStateOf(false) }
     var mapLoadFailed by remember { mutableStateOf(false) }
     var styleLoadToken by remember { mutableIntStateOf(0) }
@@ -81,6 +92,8 @@ fun FullScreenFamilyMap(
     var hasSnappedCamera by remember { mutableStateOf(false) }
     var mapRef by remember { mutableStateOf<MapplsMap?>(null) }
     var styleRef by remember { mutableStateOf<Style?>(null) }
+    var cameraTick by remember { mutableIntStateOf(0) }
+    var cameraZoomBucket by remember { mutableIntStateOf(130) } // zoom * 10
     val loadedIcons = remember { mutableStateMapOf<String, Boolean>() }
 
     remember(context) {
@@ -89,10 +102,11 @@ fun FullScreenFamilyMap(
         true
     }
 
-    val surfacePill = if (dark) Color(0xEC2C202E) else Color(0xF5FFFFFF)
-    val pillText = if (dark) Color(0xFFFFF5F3) else Color(0xFF231725)
-    val pillBorder = if (dark) Color(0x33FFFFFF) else Color(0x1C231725)
-    val cardBg = if (dark) Color(0xFF17111D) else Color(0xFFFFF6F4)
+    val wfColors = WithFamTheme.colors
+    val surfacePill = wfColors.glassSurface
+    val pillText = MaterialTheme.colorScheme.onSurface
+    val pillBorder = wfColors.glassBorder
+    val cardBg = MaterialTheme.colorScheme.background
 
     val mapView = remember {
         MapView(context).apply {
@@ -109,10 +123,18 @@ fun FullScreenFamilyMap(
                     // Recover gracefully if GL surface or style was dropped while in background / notification launch.
                     mapRef?.let { map ->
                         map.getStyle { s ->
-                            if (!s.isFullyLoaded || s.getSource(PIN_SOURCE) == null) {
+                            runCatching {
+                                if (!s.isFullyLoaded || s.getSource(PIN_SOURCE) == null) {
+                                    styleRef = null
+                                    mapReady = false
+                                    styleLoadToken++
+                                } else {
+                                    map.triggerRepaint()
+                                }
+                            }.onFailure {
+                                styleRef = null
+                                mapReady = false
                                 styleLoadToken++
-                            } else {
-                                map.triggerRepaint()
                             }
                         }
                     }
@@ -133,9 +155,9 @@ fun FullScreenFamilyMap(
     }
 
     // Load or recover Mappls style cleanly; retry once on failure and surface a Reload pill if still offline.
-    LaunchedEffect(mapRef, dark, styleLoadToken) {
+    LaunchedEffect(mapRef, dark, selectedStyleName, styleLoadToken) {
         val map = mapRef ?: return@LaunchedEffect
-        val targetStyle = if (dark) "standard_night" else "standard_day"
+        val targetStyle = selectedStyleName ?: if (dark) "standard_night" else "standard_day"
         val attach: (Style) -> Unit = { style ->
             if (style.getSource(PIN_SOURCE) == null) installMapplsLayers(style, dark)
             loadedIcons.clear()
@@ -144,14 +166,27 @@ fun FullScreenFamilyMap(
             mapLoadFailed = false
             map.triggerRepaint()
         }
-        if (dark || styleLoadToken > 0) {
-            map.setMapplsStyle(targetStyle, Style.OnStyleLoaded { style -> attach(style) })
+        if (dark || selectedStyleName != null || styleLoadToken > 0) {
+            // Invalidate stale Compose style reference immediately before switching Mappls styles.
+            styleRef = null
+            mapReady = false
+            loadedIcons.clear()
+            android.util.Log.i("WithFamMap", "Applying Mappls style=$targetStyle")
+            map.setMapplsStyle(targetStyle, Style.OnStyleLoaded { style ->
+                android.util.Log.i("WithFamMap", "setMapplsStyle($targetStyle) loaded OK")
+                runCatching { attach(style) }
+            })
         } else {
             map.getStyle { style ->
-                if (style.isFullyLoaded) {
-                    attach(style)
+                val ready = runCatching { style.isFullyLoaded }.getOrDefault(false)
+                if (ready) {
+                    runCatching { attach(style) }
                 } else {
-                    map.setMapplsStyle(targetStyle, Style.OnStyleLoaded { loaded -> attach(loaded) })
+                    styleRef = null
+                    mapReady = false
+                    map.setMapplsStyle(targetStyle, Style.OnStyleLoaded { loaded ->
+                        runCatching { attach(loaded) }
+                    })
                 }
             }
         }
@@ -176,65 +211,107 @@ fun FullScreenFamilyMap(
                 addStringProperty("kind", kind)
             }
         }
-        (style.getSource(ACCURACY_SOURCE) as? GeoJsonSource)?.setGeoJson(FeatureCollection.fromFeatures(ringFeatures))
+        // Guard against a style invalidated mid-recomposition while a newer style is loading.
+        runCatching {
+            if (!style.isFullyLoaded) return@LaunchedEffect
+            (style.getSource(ACCURACY_SOURCE) as? GeoJsonSource)?.setGeoJson(FeatureCollection.fromFeatures(ringFeatures))
+        }
     }
 
-    LaunchedEffect(styleRef, pins, members, now, dark, deviceHeading) {
+    LaunchedEffect(styleRef, pins, members, places, now, dark, deviceHeading, follow) {
         val style = styleRef ?: return@LaunchedEffect
-        val bold = runCatching { ResourcesCompat.getFont(context, R.font.manrope_bold) }.getOrNull()
-        val regular = runCatching { ResourcesCompat.getFont(context, R.font.manrope_regular) }.getOrNull()
-        val pinFeatures = mutableListOf<Feature>()
-        val headingFeatures = mutableListOf<Feature>()
+        runCatching {
+            if (!style.isFullyLoaded) return@LaunchedEffect
+            val bold = runCatching { ResourcesCompat.getFont(context, R.font.manrope_bold) }.getOrNull()
+            val regular = runCatching { ResourcesCompat.getFont(context, R.font.manrope_regular) }.getOrNull()
+            val pinFeatures = mutableListOf<Feature>()
+            val headingFeatures = mutableListOf<Feature>()
 
-        pins.forEach { pin ->
-            val person = members.find { it.id == pin.subject } ?: return@forEach
-            val stale = now - pin.time.toEpochMilli() > 120000
-            val photoHash = person.photo?.toBytes()?.contentHashCode() ?: 0
-            val battBucket = if (pin.subject == "self") -1 else (pin.battery?.let { if (it <= BatteryHealth.LOW_THRESHOLD_PERCENT) 1 else 2 } ?: 0)
-            val activity = pin.travelLabel(((now-pin.time.toEpochMilli())/1000L).coerceAtLeast(0))
-            val pinKey = "wf_pin_${activity}_${pin.subject}_${person.name.hashCode()}_${photoHash}_${stale}_${battBucket}_${dark}"
-            if (loadedIcons[pinKey] != true) {
-                style.addImage(pinKey, createAvatarPinBitmap(person, pin.subject == "self", stale, pin.battery, dark, density, bold, regular, activity))
-                loadedIcons[pinKey] = true
-            }
-            val geom = Point.fromLngLat(pin.lon, pin.lat)
-            pinFeatures.add(Feature.fromGeometry(geom).apply {
-                addStringProperty("id", pin.subject)
-                addStringProperty("icon", pinKey)
-            })
-            val coneBearing: Double? = when {
-                pin.subject == "self" -> deviceHeading?.toDouble() ?: pin.heading
-                !stale -> pin.heading
-                else -> null
-            }
-            coneBearing?.let { bearing ->
-                val headingKey = if (pin.subject == "self") "wf_heading_self" else "wf_heading_family"
-                if (loadedIcons[headingKey] != true) {
-                    val color = android.graphics.Color.parseColor(
-                        if (pin.subject == "self") (if (dark) "#60A5FA" else "#2563EB") else "#FF596A"
-                    )
-                    style.addImage(headingKey, createHeadingConeBitmap(color, density))
-                    loadedIcons[headingKey] = true
+            val groups = groupPinsAtSamePlace(pins)
+            groups.forEach { group ->
+                val resolved = group.mapNotNull { p -> members.find { it.id == p.subject }?.let { p to it } }
+                if (resolved.isEmpty()) return@forEach
+                val groupContainsFollow = resolved.any { it.first.subject == follow }
+
+                if (resolved.size >= 2 && !groupContainsFollow) {
+                    val anchor = resolved.first().first
+                    val placeLabel = matchCirclePlace(places, anchor.lat, anchor.lon)?.label
+                    val anyStale = resolved.any { now - it.first.time.toEpochMilli() > 120000 }
+                    val keyParts = resolved.joinToString("_") { (p, person) ->
+                        "${p.subject}:${person.photo?.toBytes()?.contentHashCode() ?: 0}:${now - p.time.toEpochMilli() > 120000}"
+                    }
+                    val groupKey = "wf_grp_${placeLabel}_${anyStale}_${dark}_$keyParts"
+                    if (loadedIcons[groupKey] != true) {
+                        style.addImage(groupKey, createGroupPinBitmap(resolved, dark, density, bold, placeLabel, anyStale))
+                        loadedIcons[groupKey] = true
+                    }
+                    val avgLat = resolved.map { it.first.lat }.average()
+                    val avgLon = resolved.map { it.first.lon }.average()
+                    pinFeatures.add(Feature.fromGeometry(Point.fromLngLat(avgLon, avgLat)).apply {
+                        addStringProperty("id", "group:" + resolved.joinToString(",") { it.first.subject })
+                        addStringProperty("icon", groupKey)
+                        addNumberProperty("sort", 5)
+                    })
+                } else {
+                    resolved.sortedBy { if (it.first.subject == follow) 1 else 0 }.forEach { (pin, person) ->
+                        val stale = now - pin.time.toEpochMilli() > 120000
+                        val isSelected = pin.subject == follow
+                        val photoHash = person.photo?.toBytes()?.contentHashCode() ?: 0
+                        val battBucket = if (pin.subject == "self") -1 else if (pin.charging == true) 3 else (pin.battery?.let { if (it <= BatteryHealth.LOW_THRESHOLD_PERCENT) 1 else 2 } ?: 0)
+                        val activity = pin.travelLabel(((now - pin.time.toEpochMilli()) / 1000L).coerceAtLeast(0))
+                        val placeLabel = matchCirclePlace(places, pin.lat, pin.lon)?.label
+                        val pinKey = "wf_pin_${isSelected}_${placeLabel}_${activity}_${pin.subject}_${person.name.hashCode()}_${photoHash}_${stale}_${battBucket}_${dark}"
+                        if (loadedIcons[pinKey] != true) {
+                            style.addImage(pinKey, createAvatarPinBitmap(person, pin.subject == "self", stale, pin.battery, dark, density, bold, regular, activity, placeLabel, pin.charging == true, isSelected))
+                            loadedIcons[pinKey] = true
+                        }
+                        val geom = Point.fromLngLat(pin.lon, pin.lat)
+                        pinFeatures.add(Feature.fromGeometry(geom).apply {
+                            addStringProperty("id", pin.subject)
+                            addStringProperty("icon", pinKey)
+                            addNumberProperty("sort", if (isSelected) 10 else 0)
+                        })
+                        val coneBearing: Double? = when {
+                            pin.subject == "self" -> deviceHeading?.toDouble() ?: pin.heading
+                            !stale -> pin.heading
+                            else -> null
+                        }
+                        coneBearing?.let { bearing ->
+                            val headingKey = if (pin.subject == "self") "wf_heading_self" else "wf_heading_family"
+                            if (loadedIcons[headingKey] != true) {
+                                val color = android.graphics.Color.parseColor(
+                                    if (pin.subject == "self") (if (dark) "#8C527D" else "#46273F") else "#FF596A"
+                                )
+                                style.addImage(headingKey, createHeadingConeBitmap(color, density))
+                                loadedIcons[headingKey] = true
+                            }
+                            headingFeatures.add(Feature.fromGeometry(geom).apply {
+                                addStringProperty("icon", headingKey)
+                                addNumberProperty("heading", bearing)
+                            })
+                        }
+                    }
                 }
-                headingFeatures.add(Feature.fromGeometry(geom).apply {
-                    addStringProperty("icon", headingKey)
-                    addNumberProperty("heading", bearing)
-                })
             }
+            (style.getSource(HEADING_SOURCE) as? GeoJsonSource)?.setGeoJson(FeatureCollection.fromFeatures(headingFeatures))
+            (style.getSource(PIN_SOURCE) as? GeoJsonSource)?.setGeoJson(FeatureCollection.fromFeatures(pinFeatures))
+            mapRef?.triggerRepaint()
         }
-        (style.getSource(HEADING_SOURCE) as? GeoJsonSource)?.setGeoJson(FeatureCollection.fromFeatures(headingFeatures))
-        (style.getSource(PIN_SOURCE) as? GeoJsonSource)?.setGeoJson(FeatureCollection.fromFeatures(pinFeatures))
     }
 
     LaunchedEffect(mapRef, mapReady, fixes, follow, tilt3d, topOverlayPadding, bottomOverlayPadding) {
         val map = mapRef ?: return@LaunchedEffect
         if (!mapReady || follow.isEmpty()) return@LaunchedEffect
         val pitch = if (tilt3d) 45.0 else 0.0
-        val topPad = ((topOverlayPadding.value + 88f) * density).toInt()
-        val botPad = ((bottomOverlayPadding.value + 36f) * density).toInt()
-        val leftPad = (60f * density).toInt()
-        val rightPad = (96f * density).toInt()
-        val targets = fixes.filter { it.subject == follow }.ifEmpty { fixes }
+        val topPad = ((topOverlayPadding.value + 168f) * density).toInt()
+        val botPad = ((bottomOverlayPadding.value + 135f) * density).toInt()
+        val leftPad = (92f * density).toInt()
+        val rightPad = (92f * density).toInt()
+        val targets = if (follow == "all") {
+            clusterLocalPins(fixes).first
+        } else {
+            fixes.filter { it.subject == follow }.ifEmpty { clusterLocalPins(fixes).first }
+        }
         if (targets.isEmpty()) {
             map.setPadding(0, 0, 0, 0)
             val cam = CameraUpdateFactory.newCameraPosition(
@@ -257,7 +334,12 @@ fun FullScreenFamilyMap(
                 targets.forEach { include(LatLng(it.lat, it.lon)) }
             }.build()
             val cam = CameraUpdateFactory.newLatLngBounds(bounds, leftPad, topPad, rightPad, botPad)
-            if (!hasSnappedCamera) { map.moveCamera(cam); hasSnappedCamera = true } else map.animateCamera(cam, 450)
+            if (!hasSnappedCamera) {
+                map.moveCamera(cam)
+                hasSnappedCamera = true
+            } else {
+                map.animateCamera(cam, 450)
+            }
         }
     }
 
@@ -280,12 +362,33 @@ fun FullScreenFamilyMap(
                             map.addOnCameraMoveStartedListener { reason ->
                                 if (reason == MapplsMap.OnCameraMoveStartedListener.REASON_API_GESTURE) select("")
                             }
+                            map.addOnCameraMoveListener { cameraTick++ }
+                            map.addOnCameraIdleListener {
+                                cameraTick++
+                                val z = (map.cameraPosition.zoom * 10.0).toInt()
+                                if (kotlin.math.abs(z - cameraZoomBucket) >= 3) cameraZoomBucket = z
+                            }
                             map.addOnMapClickListener { point ->
                                 val screen = map.projection.toScreenLocation(point)
-                                val hit = map.queryRenderedFeatures(screen, PIN_LAYER)
-                                    .firstOrNull()?.getStringProperty("id")
+                                val hitFeature = map.queryRenderedFeatures(screen, PIN_LAYER).firstOrNull()
+                                val hit = hitFeature?.getStringProperty("id")
                                 if (hit != null) {
-                                    select(hit)
+                                    if (hit.startsWith("group:")) {
+                                        val ids = hit.removePrefix("group:").split(",").filter { it.isNotBlank() }
+                                        val shownIds = ids.take(4)
+                                        val geom = hitFeature.geometry() as? Point
+                                        val anchorPt = geom?.let { map.projection.toScreenLocation(LatLng(it.latitude(), it.longitude())) }
+                                        val chosen = if (anchorPt != null && shownIds.size >= 2) {
+                                            val stepPx = 34f * density
+                                            val relX = screen.x - anchorPt.x
+                                            val mid = (shownIds.size - 1) / 2f
+                                            val idx = shownIds.indices.minByOrNull { i -> kotlin.math.abs((i - mid) * stepPx - relX) } ?: 0
+                                            shownIds[idx]
+                                        } else shownIds.first()
+                                        select(chosen)
+                                    } else {
+                                        select(hit)
+                                    }
                                     true
                                 } else false
                             }
@@ -294,6 +397,17 @@ fun FullScreenFamilyMap(
                                 .zoom(12.0)
                                 .tilt(0.0)
                                 .build()
+                            val list = runCatching {
+                                map.mapplsAvailableStyles.orEmpty()
+                                    .mapNotNull { s ->
+                                        val name = s.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                                        val display = s.displayName?.takeIf { it.isNotBlank() } ?: name
+                                        name to display
+                                    }
+                                    .distinctBy { it.first }
+                            }.getOrDefault(emptyList())
+                            android.util.Log.i("WithFamMap", "Mappls availableStyles=$list")
+                            availableStyles = list
                             mapRef = map
                         }
 
@@ -309,6 +423,37 @@ fun FullScreenFamilyMap(
                 }
             },
         )
+
+        val edgeIndicators = remember(mapRef, mapReady, fixes, members, now, cameraTick, topOverlayPadding, controlsBottomPadding, density) {
+            val map = mapRef ?: return@remember emptyList()
+            if (!mapReady || !showControls) return@remember emptyList()
+            val w = mapView.width.toFloat()
+            val h = mapView.height.toFloat()
+            computeEdgeIndicators(
+                pins = fixes,
+                members = members,
+                now = now,
+                viewWidth = w,
+                viewHeight = h,
+                topSafePx = (topOverlayPadding.value + 34f) * density,
+                bottomSafePx = (controlsBottomPadding.value + 42f) * density,
+                sideMarginPx = 30f * density,
+                minSpacingPx = 64f * density,
+            ) { pin ->
+                runCatching {
+                    val pt = map.projection.toScreenLocation(LatLng(pin.lat, pin.lon))
+                    pt.x to pt.y
+                }.getOrNull()
+            }
+        }
+        if (edgeIndicators.isNotEmpty()) {
+            EdgeMemberBubbles(
+                items = edgeIndicators,
+                dark = dark,
+                density = density,
+                onTap = { id -> select(id) },
+            )
+        }
 
         if (mapLoadFailed) {
             Surface(
@@ -333,46 +478,138 @@ fun FullScreenFamilyMap(
                 )
             }
         }
-        if (showControls) Column(
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = bottomOverlayPadding + 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.End,
+        if (showControls) Box(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = controlsBottomPadding + 14.dp),
         ) {
-            Surface(onClick = { select("all") }, shape = RoundedCornerShape(50), color = surfacePill, contentColor = pillText, border = BorderStroke(1.dp, pillBorder), shadowElevation = 5.dp) {
-                Text("Show all", Modifier.padding(horizontal = 14.dp, vertical = 10.dp), fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            }
-            Surface(
-                onClick = {
-                    tilt3d = !tilt3d
-                    mapRef?.let { map ->
-                        map.animateCamera(
-                            CameraUpdateFactory.newCameraPosition(
-                                CameraPosition.Builder(map.cameraPosition).tilt(if (tilt3d) 45.0 else 0.0).build()
-                            ),
-                            400,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
+                if (showViewMenu) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = surfacePill,
+                        contentColor = pillText,
+                        border = BorderStroke(1.dp, pillBorder),
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.width(192.dp),
+                    ) {
+                        Column(
+                            Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                "Map view",
+                                fontFamily = Manrope,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = pillText.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(false to "2D", true to "3D").forEach { (is3d, label) ->
+                                    val active = tilt3d == is3d
+                                    Surface(
+                                        onClick = {
+                                            tilt3d = is3d
+                                            showViewMenu = false
+                                            mapRef?.let { map ->
+                                                map.animateCamera(
+                                                    CameraUpdateFactory.newCameraPosition(
+                                                        CameraPosition.Builder(map.cameraPosition).tilt(if (is3d) 45.0 else 0.0).build()
+                                                    ),
+                                                    400,
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (active) Coral else Color.Transparent,
+                                        contentColor = if (active) Ink else pillText,
+                                        border = BorderStroke(1.dp, if (active) Ink.copy(alpha = 0.25f) else pillBorder),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                            Text(label, fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                            val styles = availableStyles.map { (name, display) ->
+                                val pretty = when (display) {
+                                    "standard_day" -> "Standard"
+                                    "standard_night", "night", "dark" -> "Night"
+                                    else -> display
+                                }
+                                name to pretty
+                            }.take(4)
+                            styles.forEach { (name, display) ->
+                                val active = (selectedStyleName ?: if (dark) "standard_night" else "standard_day") == name
+                                Surface(
+                                    onClick = {
+                                        if (selectedStyleName != name) {
+                                            styleRef = null
+                                            mapReady = false
+                                            loadedIcons.clear()
+                                            selectedStyleName = name
+                                        }
+                                        showViewMenu = false
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (active) Coral.copy(alpha = 0.18f) else Color.Transparent,
+                                    contentColor = pillText,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        display,
+                                        Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        fontFamily = Manrope,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        fontSize = 13.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Surface(
+                    onClick = { showViewMenu = !showViewMenu },
+                    shape = CircleShape,
+                    color = if (showViewMenu || tilt3d) Coral else surfacePill,
+                    contentColor = if (showViewMenu || tilt3d) Ink else pillText,
+                    border = if (showViewMenu || tilt3d) BorderStroke(1.dp, Ink.copy(alpha = 0.2f)) else null,
+                    shadowElevation = 7.dp,
+                    modifier = Modifier.size(52.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Iconsax.Outline.Layer,
+                            contentDescription = "Map view",
+                            tint = if (showViewMenu || tilt3d) Ink else pillText,
+                            modifier = Modifier.size(25.dp),
                         )
                     }
-                },
-                shape = CircleShape,
-                color = if (tilt3d) Coral else surfacePill,
-                contentColor = if (tilt3d) Ink else pillText,
-                border = BorderStroke(1.dp, if (tilt3d) Ink.copy(alpha = 0.25f) else pillBorder),
-                shadowElevation = 5.dp,
-                modifier = Modifier.size(44.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(if (tilt3d) "3D" else "2D", fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
-            }
-            listOf("+" to 1.0, "−" to -1.0).forEach { (glyph, delta) ->
-                Surface(
-                    onClick = {
-                        select("")
-                        mapRef?.animateCamera(CameraUpdateFactory.zoomBy(delta), 220)
-                    },
-                    shape = CircleShape, color = surfacePill, contentColor = pillText, border = BorderStroke(1.dp, pillBorder), shadowElevation = 5.dp, modifier = Modifier.size(44.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) { Text(glyph, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+                if (follow.isEmpty()) {
+                    Surface(
+                        onClick = {
+                            showViewMenu = false
+                            select("all")
+                        },
+                        shape = CircleShape,
+                        color = surfacePill,
+                        contentColor = pillText,
+                        shadowElevation = 7.dp,
+                        modifier = Modifier.size(52.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Iconsax.Outline.Gps,
+                                contentDescription = "Locate all members",
+                                tint = pillText,
+                                modifier = Modifier.size(25.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -394,18 +631,18 @@ private fun installMapplsLayers(style: Style, dark: Boolean) {
 
     val fillMatch = Expression.match(
         Expression.get("kind"),
-        Expression.literal(if (dark) "rgba(255,89,106,0.12)" else "rgba(255,89,106,0.09)"),
-        Expression.stop("self", Expression.literal(if (dark) "rgba(96,165,250,0.11)" else "rgba(37,99,235,0.08)")),
-        Expression.stop("stale", Expression.literal(if (dark) "rgba(180,165,180,0.10)" else "rgba(90,75,92,0.07)")),
+        Expression.literal(if (dark) "rgba(255,89,106,0.16)" else "rgba(255,89,106,0.13)"),
+        Expression.stop("self", Expression.literal(if (dark) "rgba(96,165,250,0.16)" else "rgba(37,99,235,0.13)")),
+        Expression.stop("stale", Expression.literal(if (dark) "rgba(180,165,180,0.13)" else "rgba(90,75,92,0.10)")),
     )
     val lineMatch = Expression.match(
         Expression.get("kind"),
         Expression.literal("#FF596A"),
-        Expression.stop("self", Expression.literal(if (dark) "#60A5FA" else "#2563EB")),
+        Expression.stop("self", Expression.literal(if (dark) "#8C527D" else "#46273F")),
         Expression.stop("stale", Expression.literal(if (dark) "#A896AA" else "#5A4B5C")),
     )
     style.addLayer(FillLayer(ACCURACY_FILL_LAYER, ACCURACY_SOURCE).withProperties(fillColor(fillMatch), fillAntialias(true)))
-    style.addLayer(LineLayer(ACCURACY_LINE_LAYER, ACCURACY_SOURCE).withProperties(lineColor(lineMatch), lineWidth(1.0f), lineOpacity(0.45f)))
+    style.addLayer(LineLayer(ACCURACY_LINE_LAYER, ACCURACY_SOURCE).withProperties(lineColor(lineMatch), lineWidth(1.6f), lineOpacity(0.55f), lineJoin(Property.LINE_JOIN_ROUND), lineCap(Property.LINE_CAP_ROUND)))
     style.addLayer(SymbolLayer(HEADING_LAYER, HEADING_SOURCE).withProperties(
         iconImage(Expression.get("icon")),
         iconRotate(Expression.get("heading")),
@@ -418,6 +655,7 @@ private fun installMapplsLayers(style: Style, dark: Boolean) {
         iconImage(Expression.get("icon")),
         iconAnchor(Property.ICON_ANCHOR_BOTTOM),
         iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_VIEWPORT),
+        symbolSortKey(Expression.get("sort")),
         iconAllowOverlap(true),
         iconIgnorePlacement(true),
     ))

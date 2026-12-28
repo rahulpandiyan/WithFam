@@ -26,15 +26,52 @@ object TravelMode {
         for (k in listOf(1,2,3,4,5,6,8,10,15,20)) {
             features += (k..79).sumOf { a[it]*a[it-k] }/(80-k)/(sd*sd)
         }
+        // Spectral features (train_v2.py): naive DFT at 10 Hz over 8 s,
+        // bins k=0..40 at 0.125 Hz steps; DC bin excluded from power.
+        val power=DoubleArray(41)
+        for (k in 1..40) {
+            var re=0.0; var im=0.0
+            for (n in 0..79) {
+                val ang=2*PI*k*n/80
+                re+=a[n]*cos(ang); im+=a[n]*sin(ang)
+            }
+            power[k]=re*re+im*im
+        }
+        val total=power.sum()+1e-12
+        for (band in listOf(1..3,4..7,8..15,16..23,24..39)) {
+            features += ln((band.sumOf { power[it] })/total+1e-9)
+        }
+        val domBin=(1..40).maxByOrNull { power[it] } ?: 1
+        features += domBin*0.025
+        val entropy=-(0..40).sumOf { k ->
+            val p=power[k]/total; p*ln(p+1e-12) } / ln(41.0)
+        features += entropy
+        fun signbit(v: Double)= v<0 || (v==0.0 && v.toRawBits()<0)
+        features += (1..79).count { signbit(a[it])!=signbit(a[it-1]) }/79.0
+        features += ln((0..77).sumOf { abs(a[it]-2*a[it+1]+a[it+2]) }/78+.001)
         return features.toDoubleArray()
     }
 
     fun estimate(window: DoubleArray): String? = features(window)?.let { classify(it) }
 
     fun classify(vector: DoubleArray): String? {
-        val features=vector+1.0
-        val scores=rideWeights.first().indices.map { c -> features.indices.sumOf { i -> rideWeights[i][c]*features[i] } }
-        return grouped(scores)
+        val probs=probabilities(vector) ?: return null
+        if (probs[2]>=.80) return "Car"
+        return grouped(probs.map { ln(it+1e-12) })
+    }
+
+    internal fun probabilities(vector: DoubleArray): DoubleArray? {
+        if (vector.size!=23 || vector.any { !it.isFinite() }) return null
+        val probs=DoubleArray(5)
+        for (root in rideForestRoots) {
+            var node=root
+            while (rideForestFeature[node]>=0) {
+                node=if (vector[rideForestFeature[node]]<=rideForestThreshold[node])
+                    rideForestLeft[node] else rideForestRight[node]
+            }
+            for (c in 0..4) probs[c]+=rideForestLeafProbs[node*5+c].toDouble()
+        }
+        return DoubleArray(5) { probs[it]/rideForestRoots.size }
     }
 }
 

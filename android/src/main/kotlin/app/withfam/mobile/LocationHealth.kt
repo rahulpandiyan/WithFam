@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.withfam.mobile.ui.WithFamTheme
 import kotlinx.coroutines.delay
 
 /**
@@ -39,9 +40,6 @@ import kotlinx.coroutines.delay
 @Composable
 fun LocationHealthCard() {
     val context = LocalContext.current
-    val motionPermission = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { granted -> if (granted) LiveLocationService.running?.refreshHints() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val colors = MaterialTheme.colorScheme
 
@@ -81,7 +79,7 @@ fun LocationHealthCard() {
 
     LaunchedEffect(Unit) {
         while (true) {
-            delay(5000)
+            delay(30000)
             now = System.currentTimeMillis()
         }
     }
@@ -108,7 +106,7 @@ fun LocationHealthCard() {
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Location health", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text("This phone", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 TextButton(
                     onClick = {
                         battery = BatteryHealth.fromAndroid(context)
@@ -122,7 +120,7 @@ fun LocationHealthCard() {
             Text("Visible only to you.", color = colors.onSurfaceVariant, fontSize = 12.sp)
 
             HealthRow(
-                label = "Device location (GPS)",
+                label = "Phone location",
                 value = if (gpsEnabled) "On" else "Turned off",
                 ok = gpsEnabled,
             )
@@ -137,7 +135,7 @@ fun LocationHealthCard() {
             )
             HealthRow(
                 label = "Background access",
-                value = if (bgGranted) "Allow all the time" else "While using app",
+                value = if (bgGranted) "Allow all the time" else if (fineGranted || coarseGranted) "Only while open" else "Off",
                 ok = bgGranted,
             )
             HealthRow(
@@ -159,20 +157,20 @@ fun LocationHealthCard() {
                 ok = !battery.isConstrained,
             )
             HealthRow(
-                label = "Battery optimization",
-                value = if (batteryOptimized) "Restricted (OS may delay)" else "Unrestricted",
+                label = "Battery saving",
+                value = if (batteryOptimized) "May delay updates" else "Unrestricted",
                 ok = !batteryOptimized,
             )
             if (lastFix != null) {
                 val ageSec = ((now - lastFix.time.toEpochMilli()) / 1000).coerceAtLeast(0)
                 HealthRow(
-                    label = "Last live fix",
-                    value = "${if (ageSec < 60) "$ageSec s" else "${ageSec / 60} min"} ago · ±${lastFix.accuracy.toInt()} m",
+                    label = "Last update",
+                    value = formatLastUpdated(ageSec, verbose = false),
                     ok = ageSec <= 120,
                 )
             } else {
                 HealthRow(
-                    label = "Last live fix",
+                    label = "Last update",
                     value = if (LiveLocationService.active.isEmpty()) "Sharing off" else "Waiting…",
                     ok = LiveLocationService.active.isEmpty(),
                 )
@@ -184,7 +182,7 @@ fun LocationHealthCard() {
                         onClick = { context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Turn on GPS", color = colors.onSurface, fontSize = 13.sp)
+                        Text("Turn on location", color = colors.onSurface, fontSize = 13.sp)
                     }
                 }
                 OutlinedButton(
@@ -202,15 +200,8 @@ fun LocationHealthCard() {
                 }
             }
 
-            if (Build.VERSION.SDK_INT >= 29 &&
-                context.checkSelfPermission(Manifest.permission.ACTIVITY_RECOGNITION) != 0) {
-                Text("Optional physical activity access helps detect trips while sharing. WithFam uses motion hints on this phone to reduce GPS checks while still.")
-                OutlinedButton(onClick = { motionPermission.launch(Manifest.permission.ACTIVITY_RECOGNITION) }) {
-                    Text("Allow motion detection")
-                }
-            }
             Text(
-                "Battery saver, poor signal, or OS force-stop can pause updates. An old pin or silence never proves someone is safe or in danger.",
+                "Updates may pause if the signal is weak, battery saver is on or you force the app to stop.",
                 color = colors.onSurfaceVariant,
                 fontSize = 12.sp,
             )
@@ -218,7 +209,7 @@ fun LocationHealthCard() {
     }
 }
 
-private fun isDeviceLocationEnabled(context: Context): Boolean {
+internal fun isDeviceLocationEnabled(context: Context): Boolean {
     val lm = context.getSystemService(LocationManager::class.java) ?: return false
     return if (Build.VERSION.SDK_INT >= 28) {
         lm.isLocationEnabled
@@ -239,9 +230,10 @@ private fun hasValidatedInternet(context: Context): Boolean {
 
 @Composable
 private fun HealthRow(label: String, value: String, ok: Boolean) {
-    val statusColor = if (ok) Color(0xFF1F9D55) else Color(0xFFB45309)
+    val wfColors = WithFamTheme.colors
+    val statusColor = if (ok) wfColors.statusLive else wfColors.statusWarning
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), fontSize = 13.5.sp)
-        Text(value, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = statusColor)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+        Text(value, style = MaterialTheme.typography.labelLarge, color = statusColor)
     }
 }

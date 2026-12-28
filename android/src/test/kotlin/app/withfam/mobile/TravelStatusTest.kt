@@ -42,4 +42,35 @@ class TravelStatusTest {
         assertNull(restored.predict(DoubleArray(14){.6}))
         assertNull(PersonalModes().predict(car))
     }
+    @Test fun newForestWindowsUseExistingPersonalCenters() {
+        val m=PersonalModes()
+        val car=DoubleArray(14){.1}
+        val bike=DoubleArray(23){1.1}
+        repeat(6) { m.train(Travel.CAR,car); m.train(Travel.MOTO,bike) }
+        val restored=PersonalModes(m.encode())
+        assertEquals(Travel.CAR,restored.predict(car + DoubleArray(9){5.0}))
+        assertEquals(Travel.MOTO,restored.predict(bike.copyOf(14)))
+        assertNull(restored.predict(bike.copyOf(22)))
+        assertNull(restored.predict(bike.apply { this[22]=Double.NaN }))
+    }
+    @Test fun foregroundRecoveryRespectsPowerAndIdle() {
+        assertEquals(10000L,LocationPolicy.watchdog(180000,true,false))
+        assertEquals(190000L,LocationPolicy.watchdog(180000,false,false))
+        assertEquals(190000L,LocationPolicy.watchdog(180000,true,true))
+        assertEquals(25000L,LocationPolicy.watchdog(5000,true,false))
+    }
+    @Test fun abruptModeChangesInvalidateOldSensorHints() {
+        assertTrue(Travel.modeTransition(6.2,13.5))
+        assertTrue(Travel.modeTransition(13.5,1.5))
+        assertFalse(Travel.modeTransition(6.2,6.3))
+        assertFalse(Travel.modeTransition(null,13.5))
+    }
+    @Test fun savedPlaceHidesSheetMovementWithoutChangingMapBadge() {
+        val office=CirclePlace("1","Office",0.0,0.0,createdBy="self",createdByName="Test")
+        val pin=Pin("self",0.0,0.0,5.0,java.time.Instant.EPOCH,1.45,90.0,travel=Travel.WALK)
+        assertNull(pin.sheetMovement(0,office))
+        assertNull(pin.sheetMovement(0,office,true))
+        assertEquals("Walking",pin.travelLabel(0))
+        assertEquals("Walking · 5 km/h · E",pin.sheetMovement(0,null,true))
+    }
 }

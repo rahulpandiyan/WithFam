@@ -1,5 +1,9 @@
 package app.withfam.mobile
 
+import io.github.rabehx.iconsax.Iconsax
+import io.github.rabehx.iconsax.outline.*
+import io.github.rabehx.iconsax.filled.*
+
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -22,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -89,7 +94,7 @@ fun Avatar(person: Person, color: Color, size: Dp = 44.dp) {
 fun PhotoSettings(m: FamilyModel,f: Family) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(m::changePhoto) }
     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        Avatar(Person("self",m.name.orEmpty(),photo=f.photo),Color(0xff185cc0),52.dp)
+        Avatar(Person("self",m.name.orEmpty(),photo=f.photo),Color(0xFF46273F),52.dp)
         OutlinedButton({ picker.launch("image/*") },enabled=!m.busy) {
             Text(if (f.photo == null) "Add my photo" else "Change photo",color=MaterialTheme.colorScheme.onSurface)
         }
@@ -97,7 +102,7 @@ fun PhotoSettings(m: FamilyModel,f: Family) {
             Text("Remove",color=MaterialTheme.colorScheme.error)
         }
     }
-    Text("Your circle can see this photo. Only a small cropped copy is uploaded.")
+    Text("Your circle sees a cropped copy of this photo.",style=MaterialTheme.typography.bodySmall)
 }
 
 private val addressCache = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -149,36 +154,12 @@ private fun openDirectionsInGoogleMaps(context: Context, lat: Double, lon: Doubl
 
 @Composable
 private fun DirectionIcon(tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier.size(20.dp)) {
-        val w = size.width
-        val h = size.height
-        val path = Path().apply {
-            // Sleek rotated diamond-style navigation / directions arrow.
-            moveTo(w * 0.50f, h * 0.12f)
-            lineTo(w * 0.88f, h * 0.50f)
-            lineTo(w * 0.50f, h * 0.88f)
-            lineTo(w * 0.12f, h * 0.50f)
-            close()
-        }
-        drawPath(path, tint.copy(alpha = 0.16f))
-        drawPath(path, tint, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.8.dp.toPx()))
-        val arrow = Path().apply {
-            moveTo(w * 0.36f, h * 0.58f)
-            lineTo(w * 0.62f, h * 0.36f)
-            moveTo(w * 0.44f, h * 0.36f)
-            lineTo(w * 0.62f, h * 0.36f)
-            lineTo(w * 0.62f, h * 0.54f)
-        }
-        drawPath(
-            arrow,
-            tint,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = 2.dp.toPx(),
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-            ),
-        )
-    }
+    Icon(
+        imageVector = Iconsax.Outline.DirectRight,
+        contentDescription = "Directions",
+        tint = tint,
+        modifier = modifier.size(22.dp),
+    )
 }
 
 @Composable
@@ -206,6 +187,37 @@ fun separation(a: Pin, b: Pin): Float {
     return result[0]
 }
 
+private val sinceTimeFmt = java.time.format.DateTimeFormatter.ofPattern("h:mm a")
+    .withZone(java.time.ZoneId.systemDefault())
+
+fun formatSinceTime(instant: Instant): String {
+    val local = instant.atZone(java.time.ZoneId.systemDefault())
+    val day = local.toLocalDate()
+    val today = java.time.LocalDate.now()
+    val prefix = when(day) {
+        today -> "Since "
+        today.minusDays(1) -> "Since yesterday, "
+        else -> "Since " + local.format(java.time.format.DateTimeFormatter.ofPattern("MMM d")) + ", "
+    }
+    return prefix + sinceTimeFmt.format(instant)
+}
+
+fun formatLastUpdated(ageSeconds: Long, verbose: Boolean = false): String {
+    val safe = ageSeconds.coerceAtLeast(0)
+    return when {
+        safe < 90 -> if (verbose) "Updated just now" else "Updated now"
+        safe <= 120 -> if (verbose) "Updated 1 min ago" else "1 min ago"
+        safe < 3600 -> {
+            val mins = safe / 60
+            if (verbose) "Last updated $mins min ago" else "Last known · $mins min ago"
+        }
+        else -> {
+            val hrs = safe / 3600
+            if (verbose) "Last updated $hrs hr ago" else "Last known · $hrs hr ago"
+        }
+    }
+}
+
 @Composable
 fun MemberRow(
     person: Person,
@@ -213,54 +225,66 @@ fun MemberRow(
     age: Long,
     selected: Boolean,
     matchedPlace: CirclePlace? = null,
+    arrivedAt: Instant? = null,
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
     val address = locality(pin)
     val fresh = age <= 120
-    val status = when {
-        age <= 45 -> "Recent"
-        fresh -> "Delayed"
-        else -> "Last known"
+    val statusLine = when {
+        arrivedAt != null -> {
+            val since = formatSinceTime(arrivedAt)
+            if (fresh) since else formatLastUpdated(age, verbose = false)
+        }
+        else -> formatLastUpdated(age, verbose = false)
     }
-    val speed = pin.speed?.takeIf { fresh }?.let { "${(it * 3.6).roundToInt()} km/h" }
-    val battery = pin.battery?.let { "$it%" }
-    val detail = listOfNotNull(pin.travelLabel(age), speed, battery).joinToString(" · ")
+    val battery = pin.powerText()
+    val detail = pin.sheetMovement(age, matchedPlace).orEmpty()
     val colors = MaterialTheme.colorScheme
-    val accent = if (person.id == "self") Color(0xFF2563EB) else Color(0xFFFF596A)
-    val iconTint = if (person.id == "self") Color(0xFF2563EB) else Color(0xFFBC2348)
+    val accent = if (person.id == "self") Color(0xFF46273F) else Color(0xFFFF596A)
+    val iconTint = if (person.id == "self") Color(0xFF46273F) else Color(0xFFBC2348)
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        border = if (selected) BorderStroke(2.dp, colors.primary) else null,
+        color = if (selected) colors.primaryContainer else colors.surface,
     ) {
         Row(
-            Modifier.padding(start = 12.dp, top = 11.dp, bottom = 11.dp, end = 10.dp),
+            Modifier.padding(start = 0.dp, top = 8.dp, bottom = 8.dp, end = 0.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(person, accent)
+            Avatar(person, accent, 52.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(person.name, style = MaterialTheme.typography.titleMedium, fontSize = 17.sp)
+                    Text(person.name, style = MaterialTheme.typography.titleMedium, fontSize = 17.sp, modifier=Modifier.weight(1f,fill=false),maxLines=1,overflow=TextOverflow.Ellipsis)
                     Box(
                         Modifier
                             .size(7.dp)
                             .background(if (fresh) Color(0xFF1F9D55) else Color(0xFFD97706), CircleShape)
                     )
-                    if (detail.isNotEmpty()) {
-                        Text(
-                            detail,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.onSurfaceVariant,
-                        )
+                    if (battery != null) {
+                        val low = pin.charging != true && (pin.battery ?: 100) <= 20
+                        Surface(shape=CircleShape,color=when {
+                            low -> colors.errorContainer
+                            pin.charging == true -> Color(0xFFD6F7E7)
+                            else -> colors.surfaceVariant
+                        }) {
+                            Text((if (pin.charging == true) "⚡" else "") + pin.battery + "%",
+                                Modifier.padding(horizontal=8.dp,vertical=3.dp),
+                                color=when {
+                                    low -> colors.onErrorContainer
+                                    pin.charging == true -> Color(0xFF10513C)
+                                    else -> colors.onSurfaceVariant
+                                },style=MaterialTheme.typography.labelMedium,
+                                maxLines=1,overflow=TextOverflow.Ellipsis)
+                        }
                     }
                 }
+                if (detail.isNotEmpty() && detail != "Stopped") Text(detail,style=MaterialTheme.typography.labelMedium)
                 val primaryLine = matchedPlace?.let { "At ${it.label}" } ?: address
                 if (primaryLine != null) {
                     Text(
@@ -273,13 +297,16 @@ fun MemberRow(
                     )
                 }
                 Text(
-                    "$status · ${if (age < 60) "$age s" else "${age / 60} min"} ago · ±${pin.accuracy.roundToInt()} m",
+                    statusLine,
                     color = colors.onSurfaceVariant,
-                    fontSize = 12.sp,
+                    fontSize = 12.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
                 )
             }
+            if (person.phone?.let(::profilePhone)!=null) FamilyCall(person)
+            else if (matchedPlace != null) androidx.compose.foundation.Image(
+                androidx.compose.ui.res.painterResource(placeArt(matchedPlace.label)),null,Modifier.size(40.dp))
             // Exact Google Maps directions button for other family members only (48dp accessible touch target).
-            if (person.id != "self") {
+            if (person.id != "self" && matchedPlace == null && person.phone?.let(::profilePhone)==null) {
                 Surface(
                     onClick = { openDirectionsInGoogleMaps(context, pin.lat, pin.lon) },
                     shape = CircleShape,

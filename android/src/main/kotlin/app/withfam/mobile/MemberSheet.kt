@@ -1,9 +1,24 @@
 package app.withfam.mobile
 
+import io.github.rabehx.iconsax.outline.Car
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+
+import io.github.rabehx.iconsax.Iconsax
+import io.github.rabehx.iconsax.outline.*
+import io.github.rabehx.iconsax.filled.*
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,7 +33,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -26,7 +45,10 @@ import androidx.compose.ui.unit.sp
 import app.withfam.mobile.ui.Coral
 import app.withfam.mobile.ui.Ink
 import app.withfam.mobile.ui.Manrope
+import app.withfam.mobile.ui.WithFamMotion
+import app.withfam.mobile.ui.WithFamTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
@@ -47,23 +69,26 @@ fun MemberDetailOverlay(
     onRefresh: () -> Unit,
     onOpenJourneys: () -> Unit,
     onBack: () -> Unit,
+    members: List<Person>,
+    detached: Boolean,
+    onRecenter: () -> Unit,
+    memberIndex: Int = 0,
+    memberCount: Int = 1,
+    onSwipeMember: ((Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
     val isSelf = person.id == "self"
 
-    val sheetBg = if (dark) Color(0xFF17111D) else Color(0xFFFFF5F3)
-    val cardBg = if (dark) Color(0xFF241B2B) else Color(0xFFFFFFFF)
-    val glass = if (dark) Color(0xE8231926) else Color(0xF0FFFFFF)
-    val border = if (dark) Color(0x26FFFFFF) else Color(0x16231725)
-    val accent = if (isSelf) Color(0xFF2563EB) else Coral
+    val wfColors = WithFamTheme.colors
+    val sheetBg = wfColors.sheetSurface
+    val cardBg = wfColors.cardSurface
+    val glass = wfColors.glassSurface
+    val border = wfColors.glassBorder
+    val accent = if (isSelf) wfColors.selfAccent else Coral
     val fresh = age <= 120
-    val freshnessLabel = when {
-        age <= 45 -> "Updated just now"
-        fresh -> "Updated ${if (age < 60) "$age s" else "${age / 60} min"} ago"
-        else -> "Last known · ${age / 60} min ago"
-    }
+    val freshnessLabel = formatLastUpdated(age, verbose = true)
 
     var fullAddress by remember(pin.lat, pin.lon) { mutableStateOf<String?>(null) }
     var addressLoaded by remember(pin.lat, pin.lon) { mutableStateOf(false) }
@@ -75,6 +100,9 @@ fun MemberDetailOverlay(
 
     val matchedPlace = remember(m.places, pin.lat, pin.lon) {
         m.matchPlace(pin.lat, pin.lon)
+    }
+    val arrivedAt = remember(m.events, matchedPlace, person.id, pin.lat, pin.lon, pin.time, pin.speed) {
+        m.staySince(person.id, pin, matchedPlace)
     }
     val canRemoveMatched = matchedPlace != null && m.currentUid != null && matchedPlace.createdBy == m.currentUid
 
@@ -93,12 +121,57 @@ fun MemberDetailOverlay(
             else String.format(Locale.US, "%.1f km", m / 1000f)
         }
     }
-    val speed = pin.speed?.takeIf { fresh }?.let { "${(it * 3.6).roundToInt()} km/h" }
-    val course = pin.heading?.takeIf { fresh }?.let {
-        listOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")[(it / 45).roundToInt() % 8]
-    }
+    val movement = pin.sheetMovement(age, matchedPlace, includeHeading = true)
 
     val inset = WindowInsets.systemBars.asPaddingValues()
+    val density = LocalDensity.current
+    val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }.coerceAtLeast(1f)
+    val peekFraction = if (isSelf) 0.255f else 0.33f
+    val expandedFraction = 0.71f
+    val sheetFraction = remember(person.id) { Animatable(peekFraction) }
+    var sheetExpanded by remember(person.id) { mutableStateOf(false) }
+    val sheetScope = rememberCoroutineScope()
+    val detailScroll = rememberScrollState()
+
+    fun snapDetail(expand: Boolean) {
+        sheetExpanded = expand
+        sheetScope.launch {
+            sheetFraction.animateTo(
+                targetValue = if (expand) expandedFraction else peekFraction,
+                animationSpec = WithFamMotion.spatialSpring(),
+            )
+            if (!expand) detailScroll.animateScrollTo(0)
+        }
+    }
+
+    // Automatically expand smoothly when the user scrolls down inside the detail content.
+    LaunchedEffect(detailScroll.isScrollInProgress, detailScroll.value) {
+        if (detailScroll.isScrollInProgress && detailScroll.value > 24 && !sheetExpanded) {
+            snapDetail(true)
+        }
+    }
+
+    val dragState = rememberDraggableState { delta ->
+        sheetScope.launch {
+            val next = (sheetFraction.value - delta / screenHeightPx).coerceIn(peekFraction, expandedFraction)
+            sheetFraction.snapTo(next)
+        }
+    }
+
+    val swipeThresholdPx = with(density) { 64.dp.toPx() }
+    val latestOnSwipe by rememberUpdatedState(onSwipeMember)
+    val latestMemberCount by rememberUpdatedState(memberCount)
+    val swipeOffsetX = remember { Animatable(0f) }
+    LaunchedEffect(person.id) { swipeOffsetX.snapTo(0f) }
+    var swipeTriggered by remember { mutableStateOf(false) }
+    val horizontalDragState = rememberDraggableState { delta ->
+        if (latestMemberCount > 1 && latestOnSwipe != null) {
+            sheetScope.launch {
+                val next = (swipeOffsetX.value + delta * 0.55f).coerceIn(-swipeThresholdPx * 1.6f, swipeThresholdPx * 1.6f)
+                swipeOffsetX.snapTo(next)
+            }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         // Floating top bar over the live map (Back · Name + freshness · Refresh)
@@ -129,16 +202,12 @@ fun MemberDetailOverlay(
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
-                        matchedPlace?.let { "At ${it.label}" }
-                            ?: when {
-                                isSelf -> "Your location"
-                                fresh -> "Live pin"
-                                else -> "Last known location"
-                            },
+                        if (isSelf) "Your location" else person.name,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium,
                         fontSize = 16.sp,
                     )
-                    Text(freshnessLabel, fontSize = 12.sp, color = colors.onSurfaceVariant)
+                    Text(freshnessLabel, fontSize = 12.sp, color = if(fresh) colors.onSurfaceVariant else wfColors.statusWarning)
                 }
                 Surface(
                     onClick = onRefresh,
@@ -153,32 +222,109 @@ fun MemberDetailOverlay(
             }
         }
 
-        // Sleek rounded detail sheet anchored to bottom (~62% height) with overlapping avatar
+        if (members.size > 1 || detached) {
+            Column(Modifier.align(Alignment.TopEnd)
+                .padding(top=inset.calculateTopPadding()+88.dp,end=12.dp)
+                .heightIn(max=LocalConfiguration.current.screenHeightDp.dp * .29f)
+                .verticalScroll(rememberScrollState()).padding(4.dp),
+                horizontalAlignment=Alignment.End, verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                if (detached) Surface(onClick=onRecenter,shape=CircleShape,color=glass,shadowElevation=3.dp) {
+                    Text("Recenter",Modifier.padding(14.dp),style=MaterialTheme.typography.labelLarge)
+                }
+                members.forEachIndexed { index, member ->
+                    if (index != memberIndex) Surface(
+                        onClick={ onSwipeMember?.invoke(index-memberIndex) },
+                        modifier=Modifier.size(48.dp).semantics { contentDescription="Show "+member.name },
+                        shape=CircleShape,color=cardBg,shadowElevation=3.dp
+                    ) {
+                        Box(contentAlignment=Alignment.Center) {
+                            Avatar(member, if(member.id=="self") wfColors.selfAccent else Ink, 41.dp)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact peek detail sheet (~25.5-33% height) hides the duplicate overlapping avatar
+        // while the map pin is right above; pulling up (~60%) smoothly fades & scales it in.
+        val expandProgress = ((sheetFraction.value - peekFraction) / (expandedFraction - peekFraction)).coerceIn(0f, 1f)
+        val avatarTopSpace = 34.dp * expandProgress
+        val contentTopClearance = 10.dp + (28.dp * expandProgress)
+
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.62f),
+                .fillMaxHeight(sheetFraction.value)
+                .draggable(
+                    orientation = Orientation.Vertical,
+                    state = dragState,
+                    onDragStopped = { velocity ->
+                        val mid = (peekFraction + expandedFraction) / 2f
+                        val shouldExpand = when {
+                            velocity < -300f -> true
+                            velocity > 300f -> false
+                            else -> sheetFraction.value >= mid
+                        }
+                        snapDetail(shouldExpand)
+                    },
+                ),
         ) {
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = 34.dp)
-                    .shadow(18.dp, RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)),
-                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+                    .padding(top = avatarTopSpace)
+                    .shadow(18.dp, RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)),
+                shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
                 color = sheetBg,
-                border = BorderStroke(1.dp, border),
             ) {
-                Column(Modifier.fillMaxSize()) {
-                    // Fixed clearance below the overlapping 68dp avatar so scrolled text never passes behind it.
-                    Spacer(Modifier.height(42.dp))
+                Column(Modifier.fillMaxSize().then(if(isSelf) Modifier.navigationBarsPadding() else Modifier)) {
+                    Box(Modifier.fillMaxWidth().clickable(onClickLabel=if(sheetExpanded) "Collapse details" else "Expand details") {
+                        snapDetail(!sheetExpanded)
+                    }.padding(top=contentTopClearance,bottom=12.dp),contentAlignment=Alignment.Center) {
+                        Box(Modifier.width(42.dp).height(4.dp).background(colors.onSurfaceVariant.copy(alpha=.32f),CircleShape))
+                    }
 
-                    // Scrollable detail body (clipped strictly below the avatar)
+                    // Scrollable detail body (clipped strictly below the avatar);
+                    // swipe left/right anywhere here to jump to next/previous family member.
                     Column(
                         Modifier
                             .weight(1f)
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 16.dp),
+                            .graphicsLayer { translationX = swipeOffsetX.value }
+                            .then(
+                                if (memberCount > 1 && onSwipeMember != null) {
+                                    Modifier.draggable(
+                                        orientation = Orientation.Horizontal,
+                                        state = horizontalDragState,
+                                        onDragStarted = { swipeTriggered = false },
+                                        onDragStopped = { velocity ->
+                                            if (swipeTriggered) return@draggable
+                                            val deltaX = swipeOffsetX.value
+                                            android.util.Log.i("WithFamSwipe", "person=${person.name} idx=$memberIndex deltaX=$deltaX vel=$velocity")
+                                            when {
+                                                velocity < -350f || deltaX <= -swipeThresholdPx -> {
+                                                    swipeTriggered = true
+                                                    sheetScope.launch { swipeOffsetX.snapTo(0f) }
+                                                    latestOnSwipe?.invoke(1)
+                                                }
+                                                velocity > 350f || deltaX >= swipeThresholdPx -> {
+                                                    swipeTriggered = true
+                                                    sheetScope.launch { swipeOffsetX.snapTo(0f) }
+                                                    latestOnSwipe?.invoke(-1)
+                                                }
+                                                else -> sheetScope.launch {
+                                                    swipeOffsetX.animateTo(
+                                                        0f,
+                                                        WithFamMotion.quickSpring(),
+                                                    )
+                                                }
+                                            }
+                                        },
+                                    )
+                                } else Modifier
+                            )
+                            .verticalScroll(detailScroll)
+                            .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         // Name + freshness dot + Battery pill row
@@ -187,6 +333,9 @@ fun MemberDetailOverlay(
                                 person.name,
                                 style = MaterialTheme.typography.headlineMedium,
                                 fontSize = 26.sp,
+                                modifier = Modifier.weight(1f,fill=false),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Box(
                                 Modifier.size(9.dp).background(
@@ -194,27 +343,28 @@ fun MemberDetailOverlay(
                                     CircleShape,
                                 )
                             )
-                            Spacer(Modifier.weight(1f))
                             pin.battery?.let { pct ->
-                                val low = pct <= BatteryHealth.LOW_THRESHOLD_PERCENT
+                                val charging = pin.charging==true
+                                val low = !charging && pct <= BatteryHealth.LOW_THRESHOLD_PERCENT
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = if (low) Color(0xFFFEE2E2) else cardBg,
+                                    color = if (charging) Color(0xFFDCFCE7) else if (low) Color(0xFFFEE2E2) else cardBg,
                                     border = BorderStroke(1.dp, if (low) Color(0xFFDC2626) else border),
                                 ) {
                                     Text(
-                                        "$pct%",
+                                        pin.powerText().orEmpty(),
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (low) Color(0xFFB91C1C) else colors.onSurface,
+                                        color = if (charging) Color(0xFF166534) else if (low) Color(0xFFB91C1C) else colors.onSurface,
                                     )
                                 }
                             }
                         }
 
-                        // Primary location status (Saved Place match or full address)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        // Keep the place and time visible even when the address is long.
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 matchedPlace?.let { "At ${it.label}" }
                                     ?: fullAddress
@@ -224,21 +374,34 @@ fun MemberDetailOverlay(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            if (arrivedAt != null) {
+                                Text(
+                                    formatSinceTime(arrivedAt),
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (matchedPlace != null) androidx.compose.foundation.Image(
+                            painterResource(placeArt(matchedPlace.label)),null,Modifier.size(58.dp))
+                        }
+                        Column(verticalArrangement=Arrangement.spacedBy(4.dp)) {
                             if (matchedPlace != null && fullAddress != null) {
                                 Text(fullAddress!!, fontSize = 13.sp, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             Text(
                                 buildString {
-                                    append(coords)
-                                    append(" · ±${pin.accuracy.roundToInt()} m")
+                                    if (fullAddress == null && matchedPlace == null && addressLoaded) append("$coords · ")
+                                    append("Accurate to about ${pin.accuracy.roundToInt()} m")
                                     distanceText?.let { append(" · $it away") }
                                 },
                                 fontSize = 12.sp,
                                 color = colors.onSurfaceVariant,
                             )
-                            if (speed != null || course != null || pin.travelLabel(age)!=null) {
+                            if (movement != null) {
                                 Text(
-                                    listOfNotNull(pin.travelLabel(age), speed, course).joinToString(" · "),
+                                    movement,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                 )
@@ -246,13 +409,13 @@ fun MemberDetailOverlay(
                         }
 
                         // Action Card 1: Shared circle Saved Place (Firestore, PRD FR-15)
-                        DetailRowCard(
+                        if (matchedPlace == null || canRemoveMatched) DetailRowCard(
                             iconKind = "place",
-                            title = if (matchedPlace != null) "Shared place: ${matchedPlace.label}" else "Save this place for circle",
+                            title = if (matchedPlace != null) "Manage ${matchedPlace.label}" else "Save this place",
                             subtitle = if (matchedPlace != null) {
                                 "Added by ${if (canRemoveMatched) "you" else matchedPlace.createdByName} · ${matchedPlace.radiusMeters.toInt()} m zone"
                             } else {
-                                "Shared with your family so everyone sees Home, College, or Office"
+                                "Give this spot a name your circle will see."
                             },
                             cardBg = cardBg,
                             border = border,
@@ -285,7 +448,7 @@ fun MemberDetailOverlay(
                                         }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        OutlinedTextField(
+                                        FamField(
                                             value = placeName,
                                             onValueChange = { placeName = it.take(32) },
                                             modifier = Modifier.weight(1f),
@@ -293,6 +456,7 @@ fun MemberDetailOverlay(
                                             label = { Text("Place name") },
                                         )
                                         Button(
+                                            elevation = actionDepth(),
                                             onClick = {
                                                 val trimmed = placeName.trim()
                                                 savingPlace = true
@@ -327,11 +491,17 @@ fun MemberDetailOverlay(
                             )
                         }
 
-                        // Action Card 2: Arrival / Planned Journey (PRD FR-17/18)
-                        DetailRowCard(
-                            iconKind = "alarm",
-                            title = "Arrival & no-show alerts",
-                            subtitle = "Plan a journey with a deadline instead of constant watching",
+                        val uid = if (isSelf) m.currentUid else person.id
+                        val memberLateAlerts = m.lateArrivalAlerts.filter { it.pattern.subject == uid }
+                        if (memberLateAlerts.isNotEmpty()) {
+                            LateArrivalsCard(memberLateAlerts, m.family?.people.orEmpty())
+                        }
+
+                        // Action Card 2: Automatic rides & trip history
+                        if (isSelf) DetailRowCard(
+                            iconKind = "car",
+                            title = "Driving & trips",
+                            subtitle = "Your weekly report and saved rides",
                             cardBg = cardBg,
                             border = border,
                             accent = accent,
@@ -339,9 +509,8 @@ fun MemberDetailOverlay(
                         )
 
                         // Honest note on freshness (PRD principle 2)
-                        Text(
-                            if (fresh) "Live update shows the phone’s last reported position. It never guarantees a person’s safety."
-                            else "Last known pin is over 2 minutes old. Silence never confirms safe or emergency status.",
+                        if (!fresh) Text(
+                            "This location is over 2 minutes old. Check in directly if you’re concerned.",
                             color = colors.onSurfaceVariant,
                             fontSize = 12.sp,
                         )
@@ -364,7 +533,7 @@ fun MemberDetailOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 ActionPill(
-                                    label = distanceText ?: "Directions",
+                                    label = "Directions",
                                     icon = "directions",
                                     tint = accent,
                                     border = border,
@@ -381,11 +550,13 @@ fun MemberDetailOverlay(
                                     runCatching { context.startActivity(mapsIntent) }
                                         .onFailure { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) } }
                                 }
-                                ActionPill(label = "Call", icon = "call", tint = colors.onSurface, border = border, bg = sheetBg) {
-                                    runCatching { context.startActivity(Intent(Intent.ACTION_DIAL)) }
-                                }
-                                ActionPill(label = "WhatsApp", icon = "message", tint = colors.onSurface, border = border, bg = sheetBg) {
-                                    openWhatsApp(context,draft="Can you check in when you have a moment?")
+                                person.phone?.let(::profilePhone)?.let { number ->
+                                    ActionPill(label = "Call", icon = "call", tint = colors.onSurface, border = border, bg = sheetBg) {
+                                        runCatching { context.startActivity(Intent(Intent.ACTION_DIAL,Uri.fromParts("tel",number,null))) }
+                                    }
+                                    ActionPill(label = "WhatsApp", icon = "message", tint = colors.onSurface, border = border, bg = sheetBg) {
+                                        openWhatsApp(context,number,"Hey ${person.name}, is everything okay?")
+                                    }
                                 }
                             }
                         }
@@ -393,13 +564,21 @@ fun MemberDetailOverlay(
                 }
             }
 
-            // Overlapping avatar straddling the top edge of the sheet
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .shadow(8.dp, CircleShape),
-            ) {
-                Avatar(person, accent, 68.dp)
+            // Overlapping avatar straddles the sheet edge only as the user pulls/scrolls up.
+            if (expandProgress > 0.02f) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer {
+                            alpha = expandProgress
+                            val s = 0.55f + 0.45f * expandProgress
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .shadow(8.dp, CircleShape),
+                ) {
+                    Avatar(person, accent, 68.dp)
+                }
             }
         }
     }
@@ -474,84 +653,20 @@ private fun ActionPill(
 
 @Composable
 private fun SmallCanvasIcon(kind: String, tint: Color) {
-    Canvas(Modifier.size(18.dp)) {
-        val w = size.width
-        val h = size.height
-        val s = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-        when (kind) {
-            "back" -> {
-                drawLine(tint, Offset(w * 0.80f, h * 0.50f), Offset(w * 0.22f, h * 0.50f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-                drawPath(Path().apply {
-                    moveTo(w * 0.46f, h * 0.24f)
-                    lineTo(w * 0.20f, h * 0.50f)
-                    lineTo(w * 0.46f, h * 0.76f)
-                }, tint, style = s)
-            }
-            "refresh" -> {
-                drawArc(tint, startAngle = -35f, sweepAngle = 290f, useCenter = false, style = s)
-                drawPath(Path().apply {
-                    moveTo(w * 0.72f, h * 0.14f)
-                    lineTo(w * 0.88f, h * 0.30f)
-                    lineTo(w * 0.66f, h * 0.36f)
-                }, tint, style = s)
-            }
-            "place" -> {
-                drawPath(Path().apply {
-                    moveTo(w * 0.5f, h * 0.88f)
-                    cubicTo(w * 0.18f, h * 0.56f, w * 0.18f, h * 0.18f, w * 0.5f, h * 0.14f)
-                    cubicTo(w * 0.82f, h * 0.18f, w * 0.82f, h * 0.56f, w * 0.5f, h * 0.88f)
-                    close()
-                }, tint, style = s)
-                drawCircle(tint, w * 0.12f, Offset(w * 0.5f, h * 0.42f))
-            }
-            "alarm" -> {
-                drawCircle(tint, w * 0.34f, Offset(w * 0.5f, h * 0.54f), style = s)
-                drawLine(tint, Offset(w * 0.5f, h * 0.36f), Offset(w * 0.5f, h * 0.56f), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.5f, h * 0.56f), Offset(w * 0.64f, h * 0.64f), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.18f, h * 0.24f), Offset(w * 0.30f, h * 0.14f), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(tint, Offset(w * 0.82f, h * 0.24f), Offset(w * 0.70f, h * 0.14f), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
-            }
-            "directions" -> {
-                drawPath(Path().apply {
-                    moveTo(w * 0.5f, h * 0.10f)
-                    lineTo(w * 0.90f, h * 0.50f)
-                    lineTo(w * 0.5f, h * 0.90f)
-                    lineTo(w * 0.10f, h * 0.50f)
-                    close()
-                }, tint, style = s)
-                drawPath(Path().apply {
-                    moveTo(w * 0.36f, h * 0.58f)
-                    lineTo(w * 0.62f, h * 0.36f)
-                    moveTo(w * 0.46f, h * 0.36f)
-                    lineTo(w * 0.62f, h * 0.36f)
-                    lineTo(w * 0.62f, h * 0.52f)
-                }, tint, style = s)
-            }
-            "call" -> {
-                drawPath(Path().apply {
-                    moveTo(w * 0.24f, h * 0.16f)
-                    lineTo(w * 0.38f, h * 0.32f)
-                    lineTo(w * 0.28f, h * 0.44f)
-                    cubicTo(w * 0.36f, h * 0.60f, w * 0.42f, h * 0.66f, w * 0.58f, h * 0.72f)
-                    lineTo(w * 0.70f, h * 0.62f)
-                    lineTo(w * 0.84f, h * 0.76f)
-                    lineTo(w * 0.72f, h * 0.88f)
-                    cubicTo(w * 0.40f, h * 0.86f, w * 0.14f, h * 0.60f, w * 0.12f, h * 0.28f)
-                    close()
-                }, tint, style = s)
-            }
-            "message" -> {
-                drawPath(Path().apply {
-                    moveTo(w * 0.16f, h * 0.22f)
-                    lineTo(w * 0.84f, h * 0.22f)
-                    lineTo(w * 0.84f, h * 0.68f)
-                    lineTo(w * 0.42f, h * 0.68f)
-                    lineTo(w * 0.20f, h * 0.84f)
-                    lineTo(w * 0.20f, h * 0.68f)
-                    lineTo(w * 0.16f, h * 0.68f)
-                    close()
-                }, tint, style = s)
-            }
-        }
+    val res = when (kind) {
+        "back" -> Iconsax.Outline.ArrowLeft2
+        "refresh" -> Iconsax.Outline.Refresh
+        "place" -> Iconsax.Outline.Location
+        "car" -> Iconsax.Outline.Car
+        "directions" -> Iconsax.Outline.DirectRight
+        "call" -> Iconsax.Outline.Call
+        "message" -> Iconsax.Outline.Message
+        else -> Iconsax.Outline.Location
     }
+    Icon(
+        imageVector = res,
+        contentDescription = kind,
+        tint = tint,
+        modifier = Modifier.size(20.dp),
+    )
 }
