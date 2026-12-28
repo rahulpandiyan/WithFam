@@ -288,6 +288,7 @@ internal fun createAvatarPinBitmap(
     placeLabel: String? = null,
     charging: Boolean = false,
     selected: Boolean = false,
+    context: Context? = null,
 ): Bitmap {
     val dp = { v: Float -> v * density }
     val outerR = dp(if (selected) 36f else 26f)
@@ -317,7 +318,7 @@ internal fun createAvatarPinBitmap(
         }
     } else null
     val pillW = if (label != null && subPaint != null) subPaint.measureText(label) + dp(if (selected) 16f else 13f) else 0f
-    val sideOverflow = if (showTravelBadge || showPlaceBadge) dp(if (selected) 11f else 9f) else 0f
+    val sideOverflow = if (showTravelBadge || showPlaceBadge) dp(if (selected) 15f else 13f) else 0f
     val minPinWidth = (outerR + shadowPad + sideOverflow) * 2
     val width = if (label != null) max(minPinWidth, pillW + dp(10f)).toInt() else minPinWidth.toInt()
     // Keep the tip anchored at the measured coordinate as the label changes.
@@ -425,7 +426,7 @@ internal fun createAvatarPinBitmap(
             canvas.drawRect(bx - dp(1.8f * bScale), by - dp(7.0f * bScale), bx + dp(1.8f * bScale), by - dp(5.3f * bScale),
                 Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bPaint.color })
             // Charge fill level
-            val fillFrac = (batteryPercent / 100f).coerceIn(0.15f, 1f)
+            val fillFrac = (batteryPercent / 100f).coerceIn(0.08f, 1f)
             val fillTop = body.bottom - dp(1.3f * bScale) - (body.height() - dp(2.6f * bScale)) * fillFrac
             canvas.drawRect(
                 body.left + dp(1.4f * bScale), fillTop, body.right - dp(1.4f * bScale), body.bottom - dp(1.3f * bScale),
@@ -434,20 +435,14 @@ internal fun createAvatarPinBitmap(
         }
     }
 
-    // Place icon badge at top-left rim (Home house / Office building / School cap / Pin)
-    // so location reads directly on the pin without cluttering the map.
+    // Floating 3D place badge at top-left rim (Grand Home / Office / College / Gym / Hospital / Cafe / Park / Pin)
+    // matching Life360's crisp 3D place miniature right on the member pin.
     if (showPlaceBadge && placeLabel != null) {
-        val pScale = if (selected) 1f else 0.86f
-        val pr = dp(12.5f * pScale)
-        val px = cx - outerR * 0.78f
+        val pScale = if (selected) 1f else 0.88f
+        val pr = dp(15.5f * pScale)
+        val px = cx - outerR * 0.80f
         val py = cy - outerR * 0.56f
-        val accent = placeBadgeColor(placeLabel, dark)
-        canvas.drawCircle(px, py, pr + dp(1.9f * pScale), Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            setShadowLayer(dp(2.6f), 0f, dp(1f), Color.argb(85, 21, 11, 20))
-        })
-        canvas.drawCircle(px, py, pr, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
-        drawPlaceGlyph(canvas, placeLabel, px, py, pr * 0.62f, Color.WHITE, accent, dp)
+        drawPlace3dBadge(canvas, context, placeLabel, px, py, pr, dark, dp)
     }
 
     // Floating travel-mode icon bubble at top-right rim when moving (clear at a glance without reading).
@@ -609,6 +604,7 @@ internal fun createGroupPinBitmap(
     bold: Typeface?,
     placeLabel: String? = null,
     anyStale: Boolean = false,
+    context: Context? = null,
 ): Bitmap {
     val dp = { v: Float -> v * density }
     val avatarR = dp(23f)
@@ -641,7 +637,8 @@ internal fun createGroupPinBitmap(
         }
     } else null
     val pillW = if (label != null && subPaint != null) subPaint.measureText(label) + dp(14f) else 0f
-    val width = max(capsuleW + shadowPad * 2, pillW + dp(10f)).toInt().coerceAtLeast(1)
+    val groupSidePad = if (trimmedPlace != null) shadowPad + dp(10f) else shadowPad
+    val width = max(capsuleW + groupSidePad * 2, pillW + dp(10f)).toInt().coerceAtLeast(1)
     val headTop = shadowPad + badgeH + badgeGap
     val cy = headTop + capsuleH / 2f
     val tipY = headTop + capsuleH + pointerH - dp(2f)
@@ -729,18 +726,12 @@ internal fun createGroupPinBitmap(
         canvas.drawText("+$extraCount", acx, cy - (fm.ascent + fm.descent) / 2f, tPaint)
     }
 
-    // Draw the saved-place icon right on the top-right rim of the merged capsule (like Life360).
+    // Draw the floating 3D saved-place miniature right on the top-right rim of the merged capsule (like Life360).
     if (trimmedPlace != null && placeLabel != null) {
-        val pr = dp(12.5f)
+        val pr = dp(16f)
         val px = capsuleRect.right - dp(2f)
         val py = capsuleRect.top + dp(5f)
-        val accent = placeBadgeColor(placeLabel, dark)
-        canvas.drawCircle(px, py, pr + dp(1.9f), Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            setShadowLayer(dp(2.6f), 0f, dp(1f), Color.argb(85, 21, 11, 20))
-        })
-        canvas.drawCircle(px, py, pr, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
-        drawPlaceGlyph(canvas, placeLabel, px, py, pr * 0.62f, Color.WHITE, accent, dp)
+        drawPlace3dBadge(canvas, context, placeLabel, px, py, pr, dark, dp)
     }
 
     if (label != null && subPaint != null) {
@@ -759,6 +750,58 @@ internal fun createGroupPinBitmap(
     }
 
     return bitmap
+}
+
+private val place3dBitmapCache = java.util.concurrent.ConcurrentHashMap<Int, Bitmap>()
+
+private fun decodePlace3dBitmap(context: Context, resId: Int): Bitmap? {
+    place3dBitmapCache[resId]?.let { if (!it.isRecycled) return it }
+    val decoded = runCatching { BitmapFactory.decodeResource(context.resources, resId) }.getOrNull() ?: return null
+    place3dBitmapCache[resId] = decoded
+    return decoded
+}
+
+/**
+ * Draws the cohesive 3D place miniature (Home, Office, College, Gym, Hospital, Cafe, Park, or Pin)
+ * inside a floating soft-white circular badge on a map pin rim. Falls back gracefully to the crisp
+ * vector glyph when [context] is null (e.g., pure unit tests).
+ */
+private fun drawPlace3dBadge(
+    canvas: Canvas,
+    context: Context?,
+    label: String,
+    cx: Float,
+    cy: Float,
+    r: Float,
+    dark: Boolean,
+    dp: (Float) -> Float,
+) {
+    val bmp = context?.let { decodePlace3dBitmap(it, placeArt(label)) }
+    if (bmp != null) {
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (dark) Color.parseColor("#2A2131") else Color.WHITE
+            setShadowLayer(dp(3.4f), 0f, dp(1.4f), Color.argb(95, 21, 11, 20))
+        }
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (dark) Color.argb(90, 255, 255, 255) else Color.argb(38, 21, 11, 20)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.2f)
+        }
+        canvas.drawCircle(cx, cy, r, bgPaint)
+        canvas.drawCircle(cx, cy, r, ringPaint)
+        val iconR = r * 0.86f
+        val dst = RectF(cx - iconR, cy - iconR, cx + iconR, cy + iconR)
+        canvas.drawBitmap(bmp, null, dst, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+    } else {
+        val accent = placeBadgeColor(label, dark)
+        val ir = r * 0.80f
+        canvas.drawCircle(cx, cy, ir + dp(1.8f), Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            setShadowLayer(dp(2.6f), 0f, dp(1f), Color.argb(85, 21, 11, 20))
+        })
+        canvas.drawCircle(cx, cy, ir, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
+        drawPlaceGlyph(canvas, label, cx, cy, ir * 0.62f, Color.WHITE, accent, dp)
+    }
 }
 
 private fun placeKind(label: String): String = when (label.trim().lowercase()) {

@@ -32,14 +32,21 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -91,15 +98,23 @@ class MainActivity : ComponentActivity() {
 
     private val model by viewModels<FamilyModel>()
     private var pendingDeepLink by mutableStateOf<NotificationDeepLink?>(null)
+    private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        themeMode = ThemePrefs.load(this)
         WithFamNotifications.ensureChannels(this)
         pendingDeepLink = parseDeepLink(intent)
         setContent {
-            WithFamTheme {
-                val lightBars = !isSystemInDarkTheme()
+            val systemDark = isSystemInDarkTheme()
+            val dark = when (themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            WithFamTheme(dark = dark) {
+                val lightBars = !dark
                 SideEffect {
                     androidx.core.view.WindowCompat.getInsetsController(window,window.decorView).apply {
                         isAppearanceLightStatusBars = lightBars
@@ -125,6 +140,11 @@ class MainActivity : ComponentActivity() {
                     m = model,
                     deepLink = pendingDeepLink,
                     onConsumeDeepLink = { pendingDeepLink = null },
+                    themeMode = themeMode,
+                    onThemeChange = { next ->
+                        themeMode = next
+                        ThemePrefs.save(this@MainActivity, next)
+                    },
                 )
             }
         }
@@ -151,6 +171,8 @@ private fun WithFamApp(
     m: FamilyModel,
     deepLink: NotificationDeepLink? = null,
     onConsumeDeepLink: () -> Unit = {},
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeChange: (ThemeMode) -> Unit = {},
 ) {
     var tab by rememberSaveable(m.name) { mutableStateOf(AppTab.MAP) }
     var settings by rememberSaveable(m.name) { mutableStateOf<PreferencePage?>(null) }
@@ -190,23 +212,6 @@ private fun WithFamApp(
         onConsumeDeepLink()
     }
 
-    if (m.name != null && m.family == null && rideState.deadline == 0L) {
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.safeDrawingPadding().padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally,
-                verticalArrangement=Arrangement.spacedBy(18.dp, Alignment.CenterVertically)) {
-                Signature(Modifier.width(148.dp),isSystemInDarkTheme())
-                if (m.busy || m.error == null) {
-                    CircularProgressIndicator()
-                    Text("Opening your circle…")
-                } else {
-                    Text(m.error.orEmpty())
-                    Primary("Try again",true,m::refresh)
-                    if (m.stop==null && LiveLocationService.active.isEmpty()) TextButton(m::signOut) { Text("Sign out") }
-                }
-            }
-        }
-        return
-    }
     if (m.name!=null && m.family!=null && m.family?.id==null && rideState.deadline==0L) {
         val context = androidx.compose.ui.platform.LocalContext.current
         val setupStore = remember { context.getSharedPreferences("permission_setup",android.content.Context.MODE_PRIVATE) }
@@ -242,7 +247,13 @@ private fun WithFamApp(
         return
     }
     settings?.let { initial ->
-        SettingsScreen(m,initial,onPlaces={placesRoute=PlacesRoute.List}) { settings=null }
+        SettingsScreen(
+            m = m,
+            initial = initial,
+            onPlaces = { placesRoute = PlacesRoute.List },
+            themeMode = themeMode,
+            onThemeChange = onThemeChange,
+        ) { settings = null }
         return
     }
 
@@ -262,33 +273,21 @@ private fun WithFamApp(
     }
 
     val colors = MaterialTheme.colorScheme
-    Scaffold(
-        containerColor = colors.surface,
-        bottomBar = {
-            CoralPopBottomBar(
-                selected = tab,
-                onSelect = { next ->
-                    if (next != tab) m.clearNotice()
-                    tab = next
-                },
-            )
-        },
-    ) { inset ->
+    Box(Modifier.fillMaxSize().background(colors.surface)) {
         Column(
             Modifier
-                .padding(bottom=inset.calculateBottomPadding())
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .imePadding()
                 .fillMaxSize()
                 .verticalScroll(key(tab) { rememberScrollState() })
-                .padding(bottom = 24.dp),
+                .padding(bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Box(Modifier.fillMaxWidth()) {
             when(tab) {
                 AppTab.JOURNEYS -> PageIntro("Driving","Your weekly report", R.drawable.wf_car)
                 AppTab.SAFETY -> PageIntro("Safety","SOS and emergency contacts", R.drawable.wf_shield)
-                AppTab.FAMILY -> PageIntro(m.family?.name ?: "Family",m.name.orEmpty() + "  ·  " + (m.family?.people.orEmpty().size + 1) + " in your circle", R.drawable.wf_home)
+                AppTab.FAMILY -> PageIntro(m.family?.name ?: "Family",m.name.orEmpty() + "  ·  " + (m.family?.people.orEmpty().size + 1) + " in your circle", R.drawable.place_3d_home)
                 else -> Unit
             }
                 Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=5.dp,end=14.dp)) {
@@ -333,6 +332,15 @@ private fun WithFamApp(
                 }
             }
         }
+        Box(Modifier.align(Alignment.BottomCenter)) {
+            CoralPopBottomBar(
+                selected = tab,
+                onSelect = { next ->
+                    if (next != tab) m.clearNotice()
+                    tab = next
+                },
+            )
+        }
     }
 }
 
@@ -355,50 +363,184 @@ private fun DismissibleBanner(text: String, textColor: Color, onDismiss: () -> U
     }
 }
 
+/**
+ * Apple HIG / iOS 26-style floating translucent Liquid Glass capsule tab bar.
+ *
+ * Interactive finger-tracking:
+ * - Tap any tab OR press & slide horizontally across the bar: the frosted glass lens pill
+ *   tracks your finger smoothly in real time, lifts slightly with a brighter specular rim,
+ *   plays a gentle haptic tick as it crosses each tab, and springs cleanly into place on release.
+ */
 @Composable
 private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
+    val dark = WithFamTheme.isDark
     val colors = MaterialTheme.colorScheme
-    val wfColors = WithFamTheme.colors
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val tabs = AppTab.entries
+    val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = wfColors.navBarSurface,
-        shadowElevation = 10.dp,
-        border = BorderStroke(0.5.dp, wfColors.glassBorder),
+    val glassFill = if (dark) Color(0xE0211927) else Color(0xF0FFFFFF)
+    val rimColor = if (dark) Color(0x42FFFFFF) else Color(0xE6FFFFFF)
+    val restingLensFill = if (dark) Color(0x36FF596A) else Color(0x22FF596A)
+    val restingActiveTint = if (dark) Color(0xFFFF7A88) else Color(0xFFD92F47)
+    val inactiveTint = colors.onSurfaceVariant.copy(alpha = if (dark) 0.78f else 0.85f)
+
+    // Continuous tab position in [0f, tabs.size - 1] driven by drag OR spring animation on tap.
+    val lensIndex = remember { Animatable(selectedIndex.toFloat()) }
+    var dragging by remember { mutableStateOf(false) }
+    var hoverIndex by remember { mutableIntStateOf(selectedIndex) }
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestSelected by rememberUpdatedState(selected)
+
+    LaunchedEffect(selectedIndex, dragging) {
+        if (!dragging) {
+            hoverIndex = selectedIndex
+            lensIndex.animateTo(
+                targetValue = selectedIndex.toFloat(),
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+            )
+        }
+    }
+
+    val activeDisplayIndex = if (dragging) hoverIndex else selectedIndex
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 18.dp, end = 18.dp, bottom = 10.dp, top = 4.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            Modifier
+        Surface(
+            modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .height(64.dp)
+                .shadow(
+                    elevation = if (dark) 18.dp else 14.dp,
+                    shape = CircleShape,
+                    ambientColor = Color(0x26150B14),
+                    spotColor = Color(0x2E150B14),
+                ),
+            shape = CircleShape,
+            color = glassFill,
+            border = BorderStroke(
+                width = 0.9.dp,
+                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(
+                        rimColor,
+                        if (dark) Color(0x18FFFFFF) else Color(0x22150B14),
+                    )
+                ),
+            ),
         ) {
-            AppTab.entries.forEach { item ->
-                val active = item == selected
-                val tint = if (active) colors.onSurface else colors.onSurfaceVariant
-                val bg = Color.Transparent
-                Surface(
-                    onClick = { onSelect(item) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(18.dp),
-                    color = bg,
-                ) {
-                    Column(
-                        Modifier.padding(vertical = 3.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Box(Modifier.width(52.dp).height(32.dp).background(if(active) Coral else Color.Transparent, CircleShape),
-                            contentAlignment=Alignment.Center) {
-                            TabIcon(item, active, if(active) Ink else tint)
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxSize()
+                    .padding(5.dp)
+                    .pointerInput(tabs.size) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            val slotW = w / tabs.size
+                            fun indexAt(x: Float): Float =
+                                ((x - slotW / 2f) / slotW).coerceIn(0f, (tabs.size - 1).toFloat())
+
+                            val startX = down.position.x
+                            val startIdx = (startX / slotW).toInt().coerceIn(0, tabs.size - 1)
+                            var movedFar = false
+                            dragging = true
+                            hoverIndex = startIdx
+                            scope.launch { lensIndex.snapTo(indexAt(startX)) }
+
+                            var released = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) {
+                                    released = change != null
+                                    break
+                                }
+                                change.consume()
+                                val curX = change.position.x
+                                if (kotlin.math.abs(curX - startX) > viewConfiguration.touchSlop * 0.5f) {
+                                    movedFar = true
+                                }
+                                val contIdx = indexAt(curX)
+                                val nearest = kotlin.math.round(contIdx).toInt().coerceIn(0, tabs.size - 1)
+                                if (nearest != hoverIndex) {
+                                    hoverIndex = nearest
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                }
+                                scope.launch { lensIndex.snapTo(contIdx) }
+                            }
+
+                            val finalIdx = if (movedFar) hoverIndex else startIdx
+                            dragging = false
+                            if (released) {
+                                val targetTab = tabs[finalIdx]
+                                if (targetTab != latestSelected) {
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                    latestOnSelect(targetTab)
+                                }
+                            }
+                            scope.launch {
+                                lensIndex.animateTo(
+                                    targetValue = finalIdx.toFloat(),
+                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                                )
+                            }
                         }
-                        Text(
-                            item.label,
-                            fontFamily = Manrope,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 12.sp,
-                            color = tint,
-                        )
+                    },
+            ) {
+                val tabWidth = maxWidth / tabs.size
+
+                // Gliding finger-tracked pill: SAME soft Coral blush color & size at rest AND while swiping (no zoom, no color flash).
+                Box(
+                    Modifier
+                        .offset(x = tabWidth * lensIndex.value)
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .background(restingLensFill, CircleShape)
+                        .border(
+                            width = 0.7.dp,
+                            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color(0x88FFFFFF), Color(0x28FF596A))
+                            ),
+                            shape = CircleShape,
+                        ),
+                )
+
+                Row(Modifier.fillMaxSize()) {
+                    tabs.forEachIndexed { idx, item ->
+                        val active = idx == activeDisplayIndex
+                        val tint = if (active) restingActiveTint else inactiveTint
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .semantics {
+                                    role = Role.Tab
+                                    contentDescription = item.label
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                TabIcon(item, active, tint)
+                                Text(
+                                    item.label,
+                                    fontFamily = Manrope,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 10.5.sp,
+                                    letterSpacing = 0.1.sp,
+                                    color = tint,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -418,7 +560,7 @@ private fun TabIcon(tab: AppTab, active: Boolean, tint: Color) {
         imageVector = res,
         contentDescription = tab.label,
         tint = tint,
-        modifier = Modifier.size(26.dp),
+        modifier = Modifier.size(23.dp),
     )
 }
 
@@ -435,7 +577,7 @@ private fun FullScreenMapScreen(
     onFocusConsumed: () -> Unit = {},
     onSelectTab: (AppTab) -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = WithFamTheme.isDark
     val colors = MaterialTheme.colorScheme
     val mapState = rememberFamilyMapState(m)
     var follow by remember { mutableStateOf("all") }
@@ -778,7 +920,6 @@ private fun FullScreenMapScreen(
                                                     else -> "Not sharing with you"
                                                 },style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                                             }
-                                            FamilyCall(member)
                                         }
                                     }
                                 } else {
@@ -836,11 +977,13 @@ private fun FullScreenMapScreen(
                                 Text("Invite family", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(14.dp))
                     }
                 }
             }
-            CoralPopBottomBar(selected = AppTab.MAP, onSelect = onSelectTab)
+            Box(Modifier.fillMaxWidth().background(colors.surface)) {
+                CoralPopBottomBar(selected = AppTab.MAP, onSelect = onSelectTab)
+            }
         }
     }
 }
@@ -877,13 +1020,118 @@ private fun FloatingBanner(
 
 @Composable
 internal fun Primary(label: String, enabled: Boolean, click: () -> Unit) {
-    Button(
-        click,
-        Modifier.fillMaxWidth().heightIn(min = 52.dp),
+    ClayButton(
+        label = label,
         enabled = enabled,
-        shape = MaterialTheme.shapes.medium,
-        colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-    ) { Text(label, style = MaterialTheme.typography.titleSmall) }
+        modifier = Modifier.fillMaxWidth(),
+        onClick = click,
+    )
+}
+
+/**
+ * Modern tactile 3D claymorphism primary button (Apple HIG clarity + soft clay depth).
+ * Features a subtle bottom thickness lip, top studio specular rim, glossy coral gradient,
+ * and physical press-down spring feedback.
+ */
+@Composable
+internal fun ClayButton(
+    label: String,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val dark = WithFamTheme.isDark
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressOffset by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (pressed && enabled) 1.5.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessHigh),
+        label = "clayPressY",
+    )
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.99f else 1f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessHigh),
+        label = "clayScale",
+    )
+
+    val lipColor = when {
+        !enabled -> if (dark) Color(0xFF2B2232) else Color(0xFFD9D1D7)
+        else -> Color(0xFFD93B50)
+    }
+    val bodyBrush = if (enabled) {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            if (pressed) listOf(Color(0xFFFA5062), Color(0xFFEE4458))
+            else listOf(Color(0xFFFF6877), Color(0xFFFF596A), Color(0xFFF64D5E))
+        )
+    } else {
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            if (dark) listOf(Color(0xFF3A2F42), Color(0xFF33293A))
+            else listOf(Color(0xFFE9E2E7), Color(0xFFDFD7DD))
+        )
+    }
+    val textColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+        else -> Ink
+    }
+    val heightDp = 54.dp
+
+    Box(
+        modifier = modifier
+            .height(heightDp + 1.8.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .shadow(
+                elevation = if (enabled && !pressed) 5.dp else 1.dp,
+                shape = CircleShape,
+                ambientColor = if (enabled) Color(0x38FF596A) else Color.Transparent,
+                spotColor = if (enabled) Color(0x45FF596A) else Color.Transparent,
+            )
+            .background(lipColor, CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(heightDp)
+                .offset(y = pressOffset)
+                .background(bodyBrush, CircleShape)
+                .border(
+                    width = 0.75.dp,
+                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                        if (enabled) listOf(Color(0x4DFFFFFF), Color(0x10B91C1C))
+                        else listOf(Color(0x33FFFFFF), Color.Transparent)
+                    ),
+                    shape = CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.5.sp,
+                        letterSpacing = 0.1.sp,
+                    ),
+                    color = textColor,
+                    maxLines = 1,
+                )
+                trailingIcon?.invoke()
+            }
+        }
+    }
 }
 
 @Composable
@@ -940,23 +1188,103 @@ internal fun FamilyScreen(m: FamilyModel, sharingOnly:Boolean=false, onManage:()
             }
             if (f.people.isEmpty()) Text("Invite another adult to join your circle. Only share the code with the intended person.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (m.invite == null) Primary("Create invitation", ready, m::generate)
-            m.invite?.let { code ->
+            m.invite?.let { rawCode ->
+                val displayCode = InviteCodes.formatDisplayCode(rawCode)
+                val qrPayload = InviteCodes.qrPayload(rawCode)
+                val qrBitmap = remember(qrPayload) {
+                    InviteCodes.generateQrBitmap(qrPayload, sizePx = 560)?.asImageBitmap()
+                }
                 val clipboard = LocalClipboardManager.current
+                val ctx = LocalContext.current
+                var copied by remember(rawCode) { mutableStateOf(false) }
+                LaunchedEffect(copied) {
+                    if (copied) {
+                        delay(1800L)
+                        copied = false
+                    }
+                }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.medium,
+                    shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                 ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Your invitation code", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        SelectionContainer { Text(code, style = MaterialTheme.typography.headlineSmall) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            "Scan to join ${f.name.orEmpty().ifBlank { "circle" }}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (qrBitmap != null) {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = Color.White,
+                                shadowElevation = 2.dp,
+                                border = BorderStroke(1.dp, WithFamTheme.colors.glassBorder),
+                            ) {
+                                Image(
+                                    bitmap = qrBitmap,
+                                    contentDescription = "Invitation QR code",
+                                    modifier = Modifier.size(196.dp).padding(10.dp),
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, WithFamTheme.colors.glassBorder),
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    displayCode,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 3.sp,
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Button(
-                                onClick = { clipboard.setText(AnnotatedString(code)) },
-                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(
+                                            android.content.Intent.EXTRA_TEXT,
+                                            "Join my WithFam circle (${f.name.orEmpty().ifBlank { "Family" }})!\nUse invite code: $displayCode",
+                                        )
+                                    }
+                                    runCatching {
+                                        ctx.startActivity(android.content.Intent.createChooser(share, "Share invite code"))
+                                    }
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                            ) { Text("Copy code", style = MaterialTheme.typography.labelLarge) }
-                            OutlinedButton({ m.invite = null }) { Text("Hide", color = MaterialTheme.colorScheme.onSurface) }
+                            ) {
+                                Text("Share", style = MaterialTheme.typography.labelLarge)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(displayCode))
+                                    copied = true
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            ) {
+                                Text(if (copied) "Copied!" else "Copy", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        TextButton({ m.invite = null }) {
+                            Text("Hide code", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

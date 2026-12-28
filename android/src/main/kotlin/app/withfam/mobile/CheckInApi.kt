@@ -426,15 +426,25 @@ class CheckInApi {
         enroll(db.batch().set(root,mapOf("name" to name,"owner" to uid)), root.id,"", phone)
     }
     fun invite(id: String): String {
-        val code = UUID.randomUUID().toString()
-        db.document("wfInvites/$code").set(mapOf("circle" to id,"created" to FieldValue.serverTimestamp(),"used" to "")).resultOrThrow()
-        return code
+        repeat(3) {
+            val code = InviteCodes.generateShortCode()
+            try {
+                db.document("wfInvites/$code")
+                    .set(mapOf("circle" to id, "created" to FieldValue.serverTimestamp(), "used" to ""))
+                    .resultOrThrow()
+                return code
+            } catch (e: ApiFailure) {
+                if (e.code != 403) throw e
+            }
+        }
+        throw ApiFailure(409)
     }
-    fun join(code: UUID, phone: String? = null) {
-        val ref = db.document("wfInvites/$code")
+    fun join(code: String, phone: String? = null) {
+        val normalized = InviteCodes.normalizeInput(code) ?: throw ApiFailure(400)
+        val ref = db.document("wfInvites/$normalized")
         try {
             val cid = ref.read().getString("circle") ?: throw ApiFailure(400)
-            enroll(db.batch().update(ref,"used",uid),cid,code.toString(), phone)
+            enroll(db.batch().update(ref, "used", uid), cid, normalized, phone)
         } catch (e: ApiFailure) { throw ApiFailure(400) }
     }
     fun share(person: Person, continuous: Boolean): Permission {

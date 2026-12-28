@@ -167,7 +167,7 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
             .padding(pad).verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=6.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 if(!firstRun) IconButton(done) { Icon(Iconsax.Outline.ArrowLeft2,"Back") }
-                Signature(Modifier.width(112.dp),isSystemInDarkTheme())
+                Signature(Modifier.width(112.dp),WithFamTheme.isDark)
                 Spacer(Modifier.weight(1f))
                 if(firstRun) TextButton(done) { Text("Set up later",color=colors.onSurface) }
                 else TextButton({open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))}) {
@@ -298,7 +298,7 @@ private fun AccessRow(art:Int,title:String,why:String,action:String,enabled:Bool
     Row(Modifier.fillMaxWidth().clickable(enabled=!blocked,onClick=onClick).padding(vertical=10.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(15.dp)) {
         Image(painterResource(art),null,Modifier.width(84.dp).height(88.dp)
-            .background(if(isSystemInDarkTheme()) androidx.compose.ui.graphics.Color(0xFFFFF4F0) else androidx.compose.ui.graphics.Color.Transparent, MaterialTheme.shapes.medium)
+            .background(if(WithFamTheme.isDark) androidx.compose.ui.graphics.Color(0xFFFFF4F0) else androidx.compose.ui.graphics.Color.Transparent, MaterialTheme.shapes.medium)
             .padding(3.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
             Text(title,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)

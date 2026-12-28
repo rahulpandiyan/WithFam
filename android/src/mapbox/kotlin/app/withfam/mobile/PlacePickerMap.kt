@@ -1,5 +1,7 @@
 package app.withfam.mobile
 
+import app.withfam.mobile.ui.WithFamTheme
+
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -48,7 +50,7 @@ fun PlacePickerMap(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val dark = isSystemInDarkTheme()
+    val dark = WithFamTheme.isDark
     val latestCallback by rememberUpdatedState(onCenterChanged)
 
     var styleRef by remember { mutableStateOf<Style?>(null) }

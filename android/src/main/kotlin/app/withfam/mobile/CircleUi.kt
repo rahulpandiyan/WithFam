@@ -22,6 +22,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.launch
 import app.withfam.mobile.ui.*
 
 @Composable
@@ -32,7 +38,7 @@ internal fun Signature(modifier: Modifier = Modifier, light: Boolean = false) {
 // A winding road connects the wordmark and the section illustration.
 @Composable
 internal fun PageIntro(title: String, caption: String, icon: Int) {
-    val dark = isSystemInDarkTheme()
+    val dark = WithFamTheme.isDark
     val surface = MaterialTheme.colorScheme.surface
     Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(
         WithFamTheme.colors.heroStart, surface)))) {
@@ -50,26 +56,164 @@ internal fun PageIntro(title: String, caption: String, icon: Int) {
     }
 }
 
-internal fun placeArt(label: String) = when (label.trim().lowercase()) {
-    "home","house" -> R.drawable.wf_home
-    "office","work" -> R.drawable.wf_office
-    "college","school","university" -> R.drawable.wf_school
-    else -> R.drawable.wf_pin
+internal fun placeArt(label: String): Int {
+    val k = label.trim().lowercase()
+    return when {
+        k in setOf("home", "house", "flat", "apartment") || k.contains("home") || k.contains("house") -> R.drawable.place_3d_home
+        k in setOf("office", "work", "company", "hq") || k.contains("office") || k.contains("work") -> R.drawable.place_3d_office
+        k in setOf("college", "school", "university", "campus", "tuition") ||
+            k.contains("college") || k.contains("school") || k.contains("univ") -> R.drawable.place_3d_college
+        k in setOf("gym", "fitness", "workout", "yoga", "studio") ||
+            k.contains("gym") || k.contains("fitness") || k.contains("workout") -> R.drawable.place_3d_gym
+        k in setOf("hospital", "clinic", "doctor", "pharmacy", "medical") ||
+            k.contains("hospital") || k.contains("clinic") || k.contains("health") || k.contains("medical") -> R.drawable.place_3d_hospital
+        k in setOf("cafe", "coffee", "tea", "bakery", "restaurant", "bistro") ||
+            k.contains("cafe") || k.contains("coffee") || k.contains("bakery") || k.contains("restaurant") || k.contains("chai") -> R.drawable.place_3d_cafe
+        k in setOf("park", "garden", "ground", "playground", "lake") ||
+            k.contains("park") || k.contains("garden") || k.contains("ground") || k.contains("lake") -> R.drawable.place_3d_park
+        else -> R.drawable.place_3d_pin
+    }
 }
 
+/**
+ * Apple HIG / iOS 26-style interactive segmented tab view (`People | Places | Nearby`).
+ * Raised white glass thumb follows your finger continuously when dragged and springs smoothly on tap.
+ */
 @Composable
-internal fun CircleTabs(labels: List<String>, selected: Int, select: (Int)->Unit) {
+internal fun CircleTabs(labels: List<String>, selected: Int, select: (Int) -> Unit) {
+    val dark = WithFamTheme.isDark
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().background(colors.surfaceVariant,CircleShape).padding(3.dp)) {
-        labels.forEachIndexed { i,label ->
-            val active = i == selected
-            Surface(selected=active,onClick={select(i)},modifier=Modifier.weight(1f),
-                shape=CircleShape,color=if(active) Ink else Color.Transparent,
-                contentColor=if(active) Color.White else colors.onSurfaceVariant) {
-                Row(Modifier.heightIn(min=42.dp),verticalAlignment=Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.Center) {
-                    if (active) Box(Modifier.padding(end=6.dp).size(7.dp).background(Coral,CircleShape))
-                    Text(label,style=MaterialTheme.typography.labelMedium)
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    val trackFill = if (dark) Color(0x26FFFFFF) else Color(0x12150B14)
+    val thumbFill = if (dark) Color(0x3DFFFFFF) else Color.White
+    val thumbBorder = if (dark) Color(0x40FFFFFF) else Color(0x1A150B14)
+
+    val thumbIndex = remember { androidx.compose.animation.core.Animatable(selected.toFloat()) }
+    var dragging by remember { mutableStateOf(false) }
+    var hoverIndex by remember { mutableIntStateOf(selected) }
+    val latestSelect by rememberUpdatedState(select)
+    val latestSelected by rememberUpdatedState(selected)
+
+    LaunchedEffect(selected, dragging) {
+        if (!dragging) {
+            hoverIndex = selected
+            thumbIndex.animateTo(
+                selected.toFloat(),
+                androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow),
+            )
+        }
+    }
+
+    val activeIdx = if (dragging) hoverIndex else selected
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .background(trackFill, CircleShape)
+            .border(0.7.dp, if (dark) Color(0x26FFFFFF) else Color(0x18150B14), CircleShape)
+            .padding(3.5.dp)
+            .pointerInput(labels.size) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val slotW = (size.width.toFloat().coerceAtLeast(1f)) / labels.size
+                    fun idxAt(x: Float): Float = ((x - slotW / 2f) / slotW).coerceIn(0f, (labels.size - 1).toFloat())
+
+                    val startX = down.position.x
+                    val startIdx = (startX / slotW).toInt().coerceIn(0, labels.size - 1)
+                    var movedFar = false
+                    dragging = true
+                    hoverIndex = startIdx
+                    scope.launch { thumbIndex.snapTo(idxAt(startX)) }
+
+                    var released = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed) {
+                            released = change != null
+                            break
+                        }
+                        change.consume()
+                        val curX = change.position.x
+                        if (kotlin.math.abs(curX - startX) > viewConfiguration.touchSlop * 0.5f) {
+                            movedFar = true
+                        }
+                        val cont = idxAt(curX)
+                        val nearest = kotlin.math.round(cont).toInt().coerceIn(0, labels.size - 1)
+                        if (nearest != hoverIndex) {
+                            hoverIndex = nearest
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        }
+                        scope.launch { thumbIndex.snapTo(cont) }
+                    }
+
+                    val finalIdx = if (movedFar) hoverIndex else startIdx
+                    dragging = false
+                    if (released && finalIdx != latestSelected) {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                        latestSelect(finalIdx)
+                    } else if (released && finalIdx == latestSelected) {
+                        // Still allow tapping an action tab like "Places" if already active
+                        latestSelect(finalIdx)
+                    }
+                    scope.launch {
+                        thumbIndex.animateTo(
+                            finalIdx.toFloat(),
+                            androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow),
+                        )
+                    }
+                }
+            },
+    ) {
+        val segWidth = maxWidth / labels.size
+        // Same crisp 3D white clay pill at rest AND while swiping (no color flash, no zoom).
+        val thumbBrush = Brush.verticalGradient(
+            if (dark) listOf(Color(0x47FFFFFF), Color(0x32FFFFFF))
+            else listOf(Color.White, Color(0xFFF6F1F4))
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = segWidth * thumbIndex.value)
+                .width(segWidth)
+                .fillMaxHeight()
+                .graphicsLayer {
+                    shadowElevation = if (dark) 0f else 3.dp.toPx()
+                    shape = CircleShape
+                    clip = false
+                }
+                .background(thumbBrush, CircleShape)
+                .border(
+                    width = 0.7.dp,
+                    brush = Brush.verticalGradient(
+                        if (dark) listOf(Color(0x66FFFFFF), Color(0x18FFFFFF))
+                        else listOf(Color.White, Color(0x1E150B14))
+                    ),
+                    shape = CircleShape,
+                ),
+        )
+
+        Row(Modifier.fillMaxSize()) {
+            labels.forEachIndexed { i, label ->
+                val active = i == activeIdx
+                val tint = if (active) colors.onSurface else colors.onSurfaceVariant
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 13.sp,
+                        ),
+                        color = tint,
+                        maxLines = 1,
+                    )
                 }
             }
         }
@@ -93,6 +237,7 @@ internal fun ModernCard(
             modifier = modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.large,
             color = containerColor,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = border,
             shadowElevation = shadowElevation,
         ) {
@@ -103,6 +248,7 @@ internal fun ModernCard(
             modifier = modifier.fillMaxWidth(),
             shape = MaterialTheme.shapes.large,
             color = containerColor,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = border,
             shadowElevation = shadowElevation,
         ) {

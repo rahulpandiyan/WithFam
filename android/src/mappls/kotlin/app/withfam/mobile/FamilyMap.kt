@@ -72,7 +72,7 @@ fun FullScreenFamilyMap(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val dark = isSystemInDarkTheme()
+    val dark = WithFamTheme.isDark
     val density = LocalDensity.current.density
 
     val fixes = state.pins
@@ -240,9 +240,9 @@ fun FullScreenFamilyMap(
                     val keyParts = resolved.joinToString("_") { (p, person) ->
                         "${p.subject}:${person.photo?.toBytes()?.contentHashCode() ?: 0}:${now - p.time.toEpochMilli() > 120000}"
                     }
-                    val groupKey = "wf_grp_${placeLabel}_${anyStale}_${dark}_$keyParts"
+                    val groupKey = "wf_grp_3d_${placeLabel}_${anyStale}_${dark}_$keyParts"
                     if (loadedIcons[groupKey] != true) {
-                        style.addImage(groupKey, createGroupPinBitmap(resolved, dark, density, bold, placeLabel, anyStale))
+                        style.addImage(groupKey, createGroupPinBitmap(resolved, dark, density, bold, placeLabel, anyStale, context))
                         loadedIcons[groupKey] = true
                     }
                     val avgLat = resolved.map { it.first.lat }.average()
@@ -260,9 +260,9 @@ fun FullScreenFamilyMap(
                         val battBucket = if (pin.subject == "self") -1 else if (pin.charging == true) 3 else (pin.battery?.let { if (it <= BatteryHealth.LOW_THRESHOLD_PERCENT) 1 else 2 } ?: 0)
                         val activity = pin.travelLabel(((now - pin.time.toEpochMilli()) / 1000L).coerceAtLeast(0))
                         val placeLabel = matchCirclePlace(places, pin.lat, pin.lon)?.label
-                        val pinKey = "wf_pin_${isSelected}_${placeLabel}_${activity}_${pin.subject}_${person.name.hashCode()}_${photoHash}_${stale}_${battBucket}_${dark}"
+                        val pinKey = "wf_pin_3d_${isSelected}_${placeLabel}_${activity}_${pin.subject}_${person.name.hashCode()}_${photoHash}_${stale}_${battBucket}_${dark}"
                         if (loadedIcons[pinKey] != true) {
-                            style.addImage(pinKey, createAvatarPinBitmap(person, pin.subject == "self", stale, pin.battery, dark, density, bold, regular, activity, placeLabel, pin.charging == true, isSelected))
+                            style.addImage(pinKey, createAvatarPinBitmap(person, pin.subject == "self", stale, pin.battery, dark, density, bold, regular, activity, placeLabel, pin.charging == true, isSelected, context))
                             loadedIcons[pinKey] = true
                         }
                         val geom = Point.fromLngLat(pin.lon, pin.lat)

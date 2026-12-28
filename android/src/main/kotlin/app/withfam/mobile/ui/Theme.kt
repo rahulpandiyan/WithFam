@@ -1,5 +1,6 @@
 package app.withfam.mobile.ui
 
+import android.content.Context
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
@@ -79,7 +80,30 @@ private val DarkExtendedColors = WithFamColors(
     selfAccent = Color(0xFF8C527D),
 )
 
+enum class ThemeMode(val label: String, val key: String) {
+    SYSTEM("System", "system"),
+    LIGHT("Light", "light"),
+    DARK("Dark", "dark"),
+}
+
+object ThemePrefs {
+    private const val PREF_FILE = "withfam_appearance"
+    private const val KEY_MODE = "theme_mode"
+
+    fun load(context: Context): ThemeMode {
+        val raw = context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .getString(KEY_MODE, ThemeMode.SYSTEM.key)
+        return ThemeMode.entries.firstOrNull { it.key == raw } ?: ThemeMode.SYSTEM
+    }
+
+    fun save(context: Context, mode: ThemeMode) {
+        context.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_MODE, mode.key).apply()
+    }
+}
+
 val LocalWithFamColors = staticCompositionLocalOf { LightExtendedColors }
+val LocalWithFamDark = staticCompositionLocalOf { false }
 
 /** Centralized Material 3 Expressive motion physics for WithFam. */
 object WithFamMotion {
@@ -104,6 +128,11 @@ object WithFamTheme {
         @Composable
         @ReadOnlyComposable
         get() = LocalWithFamColors.current
+
+    val isDark: Boolean
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalWithFamDark.current
 }
 
 private val LightColors = lightColorScheme(
@@ -187,9 +216,14 @@ fun WithFamTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () 
         labelMedium = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 13.sp, lineHeight = 17.sp, fontFeatureSettings = "tnum"),
         labelSmall = TextStyle(fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, lineHeight = 15.sp, fontFeatureSettings = "tnum"),
     )
-    CompositionLocalProvider(LocalWithFamColors provides extended) {
+    val scheme = if (dark) DarkColors else LightColors
+    CompositionLocalProvider(
+        LocalWithFamColors provides extended,
+        LocalWithFamDark provides dark,
+        LocalContentColor provides scheme.onSurface,
+    ) {
         MaterialTheme(
-            colorScheme = if (dark) DarkColors else LightColors,
+            colorScheme = scheme,
             shapes = WithFamShapes,
             typography = typography,
             content = content,

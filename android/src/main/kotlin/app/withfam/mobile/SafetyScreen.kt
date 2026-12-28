@@ -27,7 +27,11 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
     val saved = remember(m.currentUid) { loadTrustedContacts(context) }
     if (RideGuard.ui.deadline > 0L) RideCard(m)
 
-    Surface(shape=RoundedCornerShape(28.dp), color=if(isSystemInDarkTheme()) Color(0xFF391C27) else Color(0xFFFFE9E5)) {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = if (WithFamTheme.isDark) Color(0xFF391C27) else Color(0xFFFFE9E5),
+        contentColor = colors.onSurface,
+    ) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 Text("Circle SOS",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)

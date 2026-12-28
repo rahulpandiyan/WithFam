@@ -52,7 +52,14 @@ private fun PreferenceRow(icon: ImageVector, label: String, summary: String, act
 }
 
 @Composable
-internal fun SettingsScreen(m: FamilyModel, initial: PreferencePage, onPlaces: () -> Unit, close: () -> Unit) {
+internal fun SettingsScreen(
+    m: FamilyModel,
+    initial: PreferencePage,
+    onPlaces: () -> Unit,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeChange: (ThemeMode) -> Unit = {},
+    close: () -> Unit,
+) {
     var page by rememberSaveable(initial) { mutableStateOf(initial) }
     var confirm by rememberSaveable { mutableStateOf(false) }
     var accountParent by rememberSaveable { mutableStateOf(false) }
@@ -71,14 +78,14 @@ internal fun SettingsScreen(m: FamilyModel, initial: PreferencePage, onPlaces: (
         return
     }
     BackHandler { back() }
-    Surface(Modifier.fillMaxSize()) {
+    Surface(Modifier.fillMaxSize(), color = colors.surface, contentColor = colors.onSurface) {
         Column(Modifier.fillMaxSize().imePadding()) {
-            Row(Modifier.fillMaxWidth().background(if(isSystemInDarkTheme()) colors.surfaceVariant else Color(0xFFFFE6DE))
+            Row(Modifier.fillMaxWidth().background(if(WithFamTheme.isDark) colors.surfaceVariant else Color(0xFFFFE6DE))
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal=8.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                IconButton(::back) { Icon(Iconsax.Outline.ArrowLeft2,"Back",Modifier.size(24.dp)) }
-                Text(page.title,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
-                if(page==PreferencePage.Home) Signature(Modifier.width(110.dp),isSystemInDarkTheme())
+                IconButton(::back) { Icon(Iconsax.Outline.ArrowLeft2,"Back",Modifier.size(24.dp),tint=colors.onSurface) }
+                Text(page.title,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,color=colors.onSurface)
+                if(page==PreferencePage.Home) Signature(Modifier.width(110.dp),WithFamTheme.isDark)
             }
             Column(Modifier.fillMaxWidth().weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .verticalScroll(key(page) { rememberScrollState() }).navigationBarsPadding().padding(20.dp),
@@ -103,7 +110,27 @@ internal fun SettingsScreen(m: FamilyModel, initial: PreferencePage, onPlaces: (
                         PreferenceRow(Iconsax.Outline.Car,"Ride settings","Automatic checks and travel labels") { page=PreferencePage.Rides }
                         PreferenceRow(Iconsax.Outline.Call,"Emergency contacts","Manage numbers for calls and WhatsApp") { page=PreferencePage.Contacts }
                         HorizontalDivider()
-                        Text("This phone",Modifier.padding(top=18.dp,bottom=4.dp),style=MaterialTheme.typography.titleMedium)
+                        Text("This phone",Modifier.padding(top=18.dp,bottom=4.dp),style=MaterialTheme.typography.titleMedium,color=colors.onSurface)
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("Appearance", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
+                            CircleTabs(
+                                labels = ThemeMode.entries.map { it.label },
+                                selected = ThemeMode.entries.indexOf(themeMode).coerceAtLeast(0),
+                                select = { idx -> onThemeChange(ThemeMode.entries[idx]) },
+                            )
+                            Text(
+                                when (themeMode) {
+                                    ThemeMode.SYSTEM -> "Matches your phone’s light or dark setting."
+                                    ThemeMode.LIGHT -> "Always use light mode."
+                                    ThemeMode.DARK -> "Always use dark mode."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
                         PreferenceRow(Iconsax.Outline.Notification,"Notifications","Choose which alerts this phone receives") {
                             val intent=Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName)
                             if(intent.resolveActivity(context.packageManager)!=null) context.startActivity(intent)

@@ -19,8 +19,53 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
     private val api = CheckInApi()
     var name by mutableStateOf(CheckInApi.auth.currentUser?.takeIf { it.isEmailVerified }?.let { it.displayName ?: "Family member" })
         private set
-    var family by mutableStateOf<Family?>(null)
+    var family by mutableStateOf<Family?>(if (name != null) loadCachedFamily() else null)
         private set
+
+    private fun saveCachedFamily(f: Family) {
+        val id = f.id ?: run { prefs.edit().remove("cached_family").apply(); return }
+        runCatching {
+            val peopleArr = org.json.JSONArray()
+            f.people.forEach { p ->
+                peopleArr.put(
+                    org.json.JSONObject()
+                        .put("id", p.id)
+                        .put("name", p.name)
+                        .put("phone", p.phone.orEmpty())
+                )
+            }
+            val obj = org.json.JSONObject()
+                .put("id", id)
+                .put("name", f.name.orEmpty())
+                .put("myPhone", f.myPhone.orEmpty())
+                .put("people", peopleArr)
+            prefs.edit().putString("cached_family", obj.toString()).apply()
+        }
+    }
+
+    private fun loadCachedFamily(): Family? = runCatching {
+        val raw = prefs.getString("cached_family", null) ?: return@runCatching null
+        val obj = org.json.JSONObject(raw)
+        val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return@runCatching null
+        val peopleArr = obj.optJSONArray("people") ?: org.json.JSONArray()
+        val people = (0 until peopleArr.length()).mapNotNull { i ->
+            val p = peopleArr.optJSONObject(i) ?: return@mapNotNull null
+            val pid = p.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            Person(
+                id = pid,
+                name = p.optString("name"),
+                sharesLocation = false,
+                phone = p.optString("phone").takeIf { it.isNotBlank() },
+            )
+        }
+        Family(
+            id = id,
+            name = obj.optString("name").takeIf { it.isNotBlank() },
+            people = people,
+            grants = emptyList(),
+            myPhone = obj.optString("myPhone").takeIf { it.isNotBlank() },
+        )
+    }.getOrNull()
     var pins by mutableStateOf(emptyList<Pin>())
         private set
     var places by mutableStateOf(emptyList<CirclePlace>())
@@ -61,6 +106,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                 val current = io { api.family() }
                 (LiveLocationService.active - current.audience).forEach { LiveLocationService.remove(getApplication(), it) }
                 family = current
+                saveCachedFamily(current)
                 pins = pins.filter { pin -> current.people.any { it.id == pin.subject && it.sharesLocation } }
                 error = null
             } catch (e: ApiFailure) {
@@ -487,7 +533,9 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                     val people = peers.map { doc ->
                         Person(doc.id,doc.getString("name").orEmpty(),false,doc.getBlob("photo"),doc.getString("phone")?.takeIf { it.isNotBlank() })
                     }
-                    family = current.copy(people = people,photo = roster.documents.find { it.id == me }?.getBlob("photo"),myPhone = roster.documents.find { it.id==me }?.getString("phone"))
+                    val updated = current.copy(people = people,photo = roster.documents.find { it.id == me }?.getBlob("photo"),myPhone = roster.documents.find { it.id==me }?.getString("phone"))
+                    family = updated
+                    saveCachedFamily(updated)
                     pins = emptyList()
                     coroutineScope {
                         for (peer in people) {
@@ -551,7 +599,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         if (usePhone != null) prefs.edit().putString("profilePhone", usePhone).apply()
         io { api.create(title, usePhone) }
     }
-    fun join(code: UUID, phone: String? = null) = sync {
+    fun join(code: String, phone: String? = null) = sync {
         val usePhone = phone?.takeIf { it.isNotBlank() } ?: savedPhone()
         if (usePhone != null) prefs.edit().putString("profilePhone", usePhone).apply()
         io { api.join(code, usePhone) }
@@ -614,7 +662,9 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
             if (target == "all" || e.code != 409) throw e
         }
         if (target == stop) {
-            family = null
+            family = family?.copy(
+                grants = if (target == "all") emptyList() else family?.grants.orEmpty().filterNot { it.id.toString() == target }
+            )
             stop = null
             prefs.edit().remove("stop").apply()
             controller.resume()

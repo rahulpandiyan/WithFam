@@ -77,7 +77,7 @@ fun MemberDetailOverlay(
     onSwipeMember: ((Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme()
+    val dark = WithFamTheme.isDark
     val colors = MaterialTheme.colorScheme
     val isSelf = person.id == "self"
 
@@ -351,13 +351,25 @@ fun MemberDetailOverlay(
                                     color = if (charging) Color(0xFFDCFCE7) else if (low) Color(0xFFFEE2E2) else cardBg,
                                     border = BorderStroke(1.dp, if (low) Color(0xFFDC2626) else border),
                                 ) {
-                                    Text(
-                                        pin.powerText().orEmpty(),
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (charging) Color(0xFF166534) else if (low) Color(0xFFB91C1C) else colors.onSurface,
-                                    )
+                                    val bColor = if (charging) Color(0xFF166534) else if (low) Color(0xFFB91C1C) else colors.onSurface
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        BatteryGaugeIcon(
+                                            percent = pct,
+                                            charging = charging,
+                                            modifier = Modifier.size(width = 20.dp, height = 11.dp),
+                                            outlineColor = bColor,
+                                        )
+                                        Text(
+                                            if (charging) "$pct% charging" else "$pct%",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = bColor,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -653,12 +665,20 @@ private fun ActionPill(
 
 @Composable
 private fun SmallCanvasIcon(kind: String, tint: Color) {
+    if (kind == "directions") {
+        Icon(
+            painter = painterResource(R.drawable.ic_solar_directions),
+            contentDescription = "Directions",
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        return
+    }
     val res = when (kind) {
         "back" -> Iconsax.Outline.ArrowLeft2
         "refresh" -> Iconsax.Outline.Refresh
         "place" -> Iconsax.Outline.Location
         "car" -> Iconsax.Outline.Car
-        "directions" -> Iconsax.Outline.DirectRight
         "call" -> Iconsax.Outline.Call
         "message" -> Iconsax.Outline.Message
         else -> Iconsax.Outline.Location

@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import app.withfam.mobile.ui.Coral
 import app.withfam.mobile.ui.Ink
 import app.withfam.mobile.ui.Manrope
+import app.withfam.mobile.ui.WithFamTheme
 import io.github.rabehx.iconsax.Iconsax
 import io.github.rabehx.iconsax.filled.*
 import io.github.rabehx.iconsax.outline.*
@@ -307,14 +308,14 @@ private fun PlacesListScreen(
             if (m.placesRuleBlocked) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFFFFFBEB),
+                    color = if (WithFamTheme.isDark) Color(0xFF3A280A) else Color(0xFFFFFBEB),
                     border = BorderStroke(1.dp, Color(0xFFD97706)),
                 ) {
                     Text(
                         "Places couldn’t sync. Check your circle access and try again.",
                         Modifier.padding(14.dp),
                         fontSize = 13.sp,
-                        color = Color(0xFF92400E),
+                        color = if (WithFamTheme.isDark) Color(0xFFFDE68A) else Color(0xFF92400E),
                     )
                 }
             }
@@ -330,7 +331,7 @@ private fun PlacesListScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Image(painterResource(R.drawable.wf_home), null, Modifier.size(72.dp))
+                        Image(painterResource(R.drawable.place_3d_home), null, Modifier.size(84.dp))
                         Text("No saved places yet", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "Add Home, Office, or College so everyone in your circle gets automatic check-in and departure alerts.",
@@ -358,7 +359,7 @@ private fun PlacesListScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Image(painterResource(placeArt(place.label)), null, Modifier.size(48.dp))
+                            Image(painterResource(placeArt(place.label)), null, Modifier.size(52.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(place.label, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                 Text(
@@ -396,7 +397,7 @@ private fun AddPlaceScreen(
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
+    val dark = WithFamTheme.isDark
     var query by rememberSaveable { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<PlaceCandidate>>(emptyList()) }
@@ -544,7 +545,7 @@ private fun AddPlaceScreen(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    listOf("Home", "Office", "College", "Gym", "Hospital").forEach { preset ->
+                    listOf("Home", "Office", "College", "Gym", "Hospital", "Cafe", "Park").forEach { preset ->
                         Surface(
                             onClick = { onLocateOnMap(preset) },
                             shape = RoundedCornerShape(50),
@@ -556,7 +557,7 @@ private fun AddPlaceScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Image(painterResource(placeArt(preset)), null, Modifier.size(18.dp))
+                                Image(painterResource(placeArt(preset)), null, Modifier.size(24.dp))
                                 Text(preset, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.onSurface)
                             }
                         }
@@ -610,11 +611,11 @@ private fun CandidateRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Surface(shape = CircleShape, color = colors.surfaceVariant, modifier = Modifier.size(38.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Iconsax.Outline.Location, null, tint = Coral, modifier = Modifier.size(18.dp))
-                }
-            }
+            Image(
+                painterResource(placeArt(candidate.title)),
+                contentDescription = null,
+                modifier = Modifier.size(40.dp),
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(candidate.title, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
@@ -643,7 +644,7 @@ private fun PickPlaceOnMapScreen(
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    val dark = isSystemInDarkTheme()
+    val dark = WithFamTheme.isDark
     val glass = if (dark) Color(0xE8231926) else Color(0xF5FFFFFF)
     val border = if (dark) Color(0x2EFFFFFF) else Color(0x18231725)
 

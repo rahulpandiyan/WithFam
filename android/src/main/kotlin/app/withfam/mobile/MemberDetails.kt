@@ -37,6 +37,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.time.Instant
 import java.util.Locale
+import app.withfam.mobile.ui.WithFamTheme
 import kotlin.math.*
 import kotlinx.coroutines.*
 
@@ -155,10 +156,10 @@ private fun openDirectionsInGoogleMaps(context: Context, lat: Double, lon: Doubl
 @Composable
 private fun DirectionIcon(tint: Color, modifier: Modifier = Modifier) {
     Icon(
-        imageVector = Iconsax.Outline.DirectRight,
+        painter = androidx.compose.ui.res.painterResource(R.drawable.ic_solar_directions),
         contentDescription = "Directions",
         tint = tint,
-        modifier = modifier.size(22.dp),
+        modifier = modifier.size(21.dp),
     )
 }
 
@@ -218,6 +219,137 @@ fun formatLastUpdated(ageSeconds: Long, verbose: Boolean = false): String {
     }
 }
 
+/**
+ * Crisp horizontal battery icon whose inner bar fills proportionally to [percent] (0–100),
+ * never always full. Shows a clean centered lightning bolt when [charging].
+ */
+@Composable
+internal fun BatteryGaugeIcon(
+    percent: Int,
+    charging: Boolean,
+    modifier: Modifier = Modifier.size(width = 18.dp, height = 10.dp),
+    outlineColor: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    val pct = percent.coerceIn(0, 100)
+    val fillColor = when {
+        charging -> Color(0xFF16A34A)
+        pct <= BatteryHealth.LOW_THRESHOLD_PERCENT -> Color(0xFFDC2626)
+        pct <= 40 -> Color(0xFFD97706)
+        else -> Color(0xFF1F9D55)
+    }
+    androidx.compose.foundation.Canvas(modifier) {
+        val capW = 2.dp.toPx()
+        val strokeW = 1.25.dp.toPx()
+        val bodyW = size.width - capW - 1.dp.toPx()
+        val bodyH = size.height
+        val corner = 2.2.dp.toPx()
+
+        // Outer battery shell
+        drawRoundRect(
+            color = outlineColor.copy(alpha = 0.85f),
+            topLeft = androidx.compose.ui.geometry.Offset(strokeW / 2f, strokeW / 2f),
+            size = androidx.compose.ui.geometry.Size(bodyW - strokeW, bodyH - strokeW),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner, corner),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW),
+        )
+        // Right positive terminal nub
+        val capH = bodyH * 0.44f
+        drawRoundRect(
+            color = outlineColor.copy(alpha = 0.85f),
+            topLeft = androidx.compose.ui.geometry.Offset(bodyW + 0.5.dp.toPx(), (bodyH - capH) / 2f),
+            size = androidx.compose.ui.geometry.Size(capW - 0.5.dp.toPx(), capH),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+        )
+        // Proportional inner charge bar
+        val pad = strokeW + 1.1.dp.toPx()
+        val maxFillW = (bodyW - pad * 2f).coerceAtLeast(1f)
+        val frac = (pct / 100f).coerceIn(0f, 1f)
+        if (pct > 0) {
+            val fillW = (maxFillW * frac).coerceAtLeast(1.8.dp.toPx())
+            drawRoundRect(
+                color = fillColor,
+                topLeft = androidx.compose.ui.geometry.Offset(pad, pad),
+                size = androidx.compose.ui.geometry.Size(fillW, (bodyH - pad * 2f).coerceAtLeast(1f)),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+            )
+        }
+        // Subtle lightning bolt when charging
+        if (charging) {
+            val bx = bodyW * 0.50f
+            val by = bodyH * 0.50f
+            val bolt = androidx.compose.ui.graphics.Path().apply {
+                moveTo(bx + 1.4.dp.toPx(), by - 4.2.dp.toPx())
+                lineTo(bx - 2.3.dp.toPx(), by + 0.5.dp.toPx())
+                lineTo(bx + 0.1.dp.toPx(), by + 0.5.dp.toPx())
+                lineTo(bx - 1.4.dp.toPx(), by + 4.2.dp.toPx())
+                lineTo(bx + 2.3.dp.toPx(), by - 0.5.dp.toPx())
+                lineTo(bx - 0.1.dp.toPx(), by - 0.5.dp.toPx())
+                close()
+            }
+            drawPath(bolt, Color.White, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6.dp.toPx()))
+            drawPath(bolt, Color(0xFF15803D))
+        }
+    }
+}
+
+@Composable
+internal fun AvatarWithBattery(
+    person: Person,
+    accent: Color,
+    size: androidx.compose.ui.unit.Dp,
+    batteryPercent: Int?,
+    charging: Boolean,
+    ringColor: Color,
+) {
+    Box(
+        modifier = Modifier.width(size + 6.dp).height(if (batteryPercent != null) size + 10.dp else size),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Avatar(person, accent, size)
+        if (batteryPercent != null && batteryPercent in 0..100) {
+            val low = !charging && batteryPercent <= BatteryHealth.LOW_THRESHOLD_PERCENT
+            val pillBg = when {
+                charging -> Color(0xFFE7F9EE)
+                low -> Color(0xFFFEE2E2)
+                else -> MaterialTheme.colorScheme.surface
+            }
+            val textColor = when {
+                charging -> Color(0xFF166534)
+                low -> Color(0xFFB91C1C)
+                else -> MaterialTheme.colorScheme.onSurface
+            }
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = pillBg,
+                border = BorderStroke(1.5.dp, ringColor),
+                shadowElevation = 2.dp,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    BatteryGaugeIcon(
+                        percent = batteryPercent,
+                        charging = charging,
+                        modifier = Modifier.size(width = 14.dp, height = 8.dp),
+                        outlineColor = textColor,
+                    )
+                    Text(
+                        "$batteryPercent%",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = textColor,
+                        maxLines = 1,
+                        lineHeight = 10.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun MemberRow(
     person: Person,
@@ -238,23 +370,31 @@ fun MemberRow(
         }
         else -> formatLastUpdated(age, verbose = false)
     }
-    val battery = pin.powerText()
     val detail = pin.sheetMovement(age, matchedPlace).orEmpty()
     val colors = MaterialTheme.colorScheme
-    val accent = if (person.id == "self") Color(0xFF46273F) else Color(0xFFFF596A)
-    val iconTint = if (person.id == "self") Color(0xFF46273F) else Color(0xFFBC2348)
+    val rowBg = if (selected) colors.primaryContainer else colors.surface
+    val isDark = WithFamTheme.isDark
+    val accent = if (person.id == "self") (if (isDark) Color(0xFF8C527D) else Color(0xFF46273F)) else Color(0xFFFF596A)
+    val iconTint = if (person.id == "self") (if (isDark) Color(0xFFE0B8D6) else Color(0xFF46273F)) else (if (isDark) Color(0xFFFF8595) else Color(0xFFBC2348))
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        color = if (selected) colors.primaryContainer else colors.surface,
+        color = rowBg,
     ) {
         Row(
-            Modifier.padding(start = 0.dp, top = 8.dp, bottom = 8.dp, end = 0.dp),
+            Modifier.padding(start = 0.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Avatar(person, accent, 52.dp)
+            AvatarWithBattery(
+                person = person,
+                accent = accent,
+                size = 52.dp,
+                batteryPercent = pin.battery,
+                charging = pin.charging == true,
+                ringColor = rowBg,
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -266,23 +406,6 @@ fun MemberRow(
                             .size(7.dp)
                             .background(if (fresh) Color(0xFF1F9D55) else Color(0xFFD97706), CircleShape)
                     )
-                    if (battery != null) {
-                        val low = pin.charging != true && (pin.battery ?: 100) <= 20
-                        Surface(shape=CircleShape,color=when {
-                            low -> colors.errorContainer
-                            pin.charging == true -> Color(0xFFD6F7E7)
-                            else -> colors.surfaceVariant
-                        }) {
-                            Text((if (pin.charging == true) "⚡" else "") + pin.battery + "%",
-                                Modifier.padding(horizontal=8.dp,vertical=3.dp),
-                                color=when {
-                                    low -> colors.onErrorContainer
-                                    pin.charging == true -> Color(0xFF10513C)
-                                    else -> colors.onSurfaceVariant
-                                },style=MaterialTheme.typography.labelMedium,
-                                maxLines=1,overflow=TextOverflow.Ellipsis)
-                        }
-                    }
                 }
                 if (detail.isNotEmpty() && detail != "Stopped") Text(detail,style=MaterialTheme.typography.labelMedium)
                 val primaryLine = matchedPlace?.let { "At ${it.label}" } ?: address
@@ -302,18 +425,21 @@ fun MemberRow(
                     fontSize = 12.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
                 )
             }
-            if (person.phone?.let(::profilePhone)!=null) FamilyCall(person)
-            else if (matchedPlace != null) androidx.compose.foundation.Image(
-                androidx.compose.ui.res.painterResource(placeArt(matchedPlace.label)),null,Modifier.size(40.dp))
-            // Exact Google Maps directions button for other family members only (48dp accessible touch target).
-            if (person.id != "self" && matchedPlace == null && person.phone?.let(::profilePhone)==null) {
+            if (matchedPlace != null) {
+                androidx.compose.foundation.Image(
+                    androidx.compose.ui.res.painterResource(placeArt(matchedPlace.label)),
+                    contentDescription = matchedPlace.label,
+                    modifier = Modifier.size(48.dp),
+                )
+            } else if (person.id != "self") {
+                // Exact Google Maps directions button only when not at a saved place.
                 Surface(
                     onClick = { openDirectionsInGoogleMaps(context, pin.lat, pin.lon) },
                     shape = CircleShape,
                     color = iconTint.copy(alpha = 0.10f),
                     border = BorderStroke(1.dp, iconTint.copy(alpha = 0.28f)),
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(42.dp)
                         .semantics { contentDescription = "Directions to ${person.name} in Google Maps" },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
