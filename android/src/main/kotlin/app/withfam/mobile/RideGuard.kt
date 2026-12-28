@@ -87,7 +87,7 @@ class RideGuard(private val service: LiveLocationService, private val scope: Cor
         }
         session=UUID.randomUUID().toString()
         forgetTraining()
-        if (prefs.getBoolean("learn.$owner",false)) learner=PersonalModes(prefs.getStringSet("centers.$owner",emptySet()).orEmpty())
+        if (prefs.getBoolean("learn.$owner",true)) learner=PersonalModes(prefs.getStringSet("centers.$owner",emptySet()).orEmpty())
         evidence=RideEvidence()
         cooldown=0; burstUntil=0; gyroAt=-1; index=0; next=-1; modeAt=-1
         ui=RideStatus(active=true,detected=detected,automatic=automatic,started=now(),ends=now()+7200000)
@@ -130,7 +130,7 @@ class RideGuard(private val service: LiveLocationService, private val scope: Cor
         if (index==80) {
             val features=TravelMode.features(magnitudes)
             val selected=Travel.choice(ui.chosenMode)
-            val learn=prefs.getBoolean("learn.$owner",false)
+            val learn=prefs.getBoolean("learn.$owner",true)
             val moving=LiveLocationService.drive?.let { it.speed>=3 && System.currentTimeMillis()-it.at in 0..45000 }==true
             if (features!=null && learn && selected!=null && moving && freshSamples>=80 && trainingCount<24) {
                 learner.train(selected,features)

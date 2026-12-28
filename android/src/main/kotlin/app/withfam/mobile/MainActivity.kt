@@ -177,6 +177,8 @@ private fun WithFamApp(
     var tab by rememberSaveable(m.name) { mutableStateOf(AppTab.MAP) }
     var settings by rememberSaveable(m.name) { mutableStateOf<PreferencePage?>(null) }
     var placesRoute by remember(m.name) { mutableStateOf<PlacesRoute?>(null) }
+    var inviteOpen by rememberSaveable(m.name) { mutableStateOf(false) }
+    var rideCheckOpen by rememberSaveable(m.name) { mutableStateOf(false) }
     var sosPracticeMode by remember(m.name) { mutableStateOf<Boolean?>(null) }
     var focusedMemberId by remember(m.name) { mutableStateOf<String?>(null) }
     val rideState=RideGuard.ui
@@ -230,7 +232,7 @@ private fun WithFamApp(
         return
     }
 
-    LaunchedEffect(rideState.deadline) { if (rideState.deadline > 0L) { settings = null; placesRoute = null; sosPracticeMode = null } }
+    LaunchedEffect(rideState.deadline) { if (rideState.deadline > 0L) { settings = null; placesRoute = null; inviteOpen = false; rideCheckOpen = false; sosPracticeMode = null } }
     sosPracticeMode?.let { practice ->
         SosScreen(
             m = m,
@@ -240,6 +242,20 @@ private fun WithFamApp(
                 settings = PreferencePage.Contacts
             },
         ) { sosPracticeMode = null }
+        return
+    }
+    if (inviteOpen) {
+        InviteScreen(m) { inviteOpen = false }
+        return
+    }
+    if (rideCheckOpen) {
+        RideCheckScreen(
+            m = m,
+            onRideSettings = {
+                rideCheckOpen = false
+                settings = PreferencePage.Rides
+            },
+        ) { rideCheckOpen = false }
         return
     }
     placesRoute?.let { route ->
@@ -258,11 +274,16 @@ private fun WithFamApp(
     }
 
     if (tab == AppTab.MAP) {
+        val appContext = LocalContext.current
         FullScreenMapScreen(
             m = m,
             onSettings = { settings=PreferencePage.Home },
             onPermissions = { settings=PreferencePage.Permissions },
-            onSharing = { settings=PreferencePage.Sharing },
+            onSharing = {
+                if (m.family?.id == null) tab = AppTab.FAMILY
+                else if (appContext.sharingReady()) m.shareWithCircle(true)
+                else settings = PreferencePage.Permissions
+            },
             onOpenPlaces = { route -> placesRoute = route },
             onOpenSos = { sosPracticeMode = false },
             initialFocusId = focusedMemberId,
@@ -325,9 +346,14 @@ private fun WithFamApp(
                     DismissibleBanner(msg, colors.onSurface, onDismiss = m::clearNotice)
                 }
                 when (tab) {
-                    AppTab.JOURNEYS -> JourneysScreen(m, onOpenFamily = { settings=PreferencePage.Sharing }, onRideSettings={settings=PreferencePage.Rides})
+                    AppTab.JOURNEYS -> JourneysScreen(
+                        m = m,
+                        onOpenFamily = { tab = AppTab.FAMILY },
+                        onRideSettings = { settings = PreferencePage.Rides },
+                        onOpenRideCheck = { rideCheckOpen = true },
+                    )
                     AppTab.SAFETY -> SafetyScreen(m, onOpenSos = { sosPracticeMode = it }, onContacts = { settings = PreferencePage.Contacts })
-                    AppTab.FAMILY -> FamilyScreen(m,onManage={settings=PreferencePage.Sharing})
+                    AppTab.FAMILY -> FamilyScreen(m) { inviteOpen = true }
                     AppTab.MAP -> Unit
                 }
             }
@@ -579,6 +605,22 @@ private fun FullScreenMapScreen(
 ) {
     val dark = WithFamTheme.isDark
     val colors = MaterialTheme.colorScheme
+    val mapContext = LocalContext.current
+    val mapLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var permRefresh by remember { mutableIntStateOf(0) }
+    DisposableEffect(mapLifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) permRefresh++
+        }
+        mapLifecycle.addObserver(observer)
+        onDispose { mapLifecycle.removeObserver(observer) }
+    }
+    val missingSteps = remember(permRefresh) { missingAccessSteps(mapContext) }
+    val corePermsReady = remember(permRefresh) {
+        mapContext.sharingReady() && isDeviceLocationEnabled(mapContext)
+    }
+    var skippedSteps by remember { mutableStateOf(emptySet<AccessStep>()) }
+    val nextMissingStep = missingSteps.firstOrNull { it !in skippedSteps }
     val mapState = rememberFamilyMapState(m)
     var follow by remember { mutableStateOf("all") }
     var section by rememberSaveable(m.family?.id) { mutableStateOf(0) }
@@ -888,6 +930,52 @@ private fun FullScreenMapScreen(
                                 else if (fullyOpen) snapSheet(true)
                             }
                         }
+                        if (section == 0) {
+                            val f = m.family
+                            val sharingOff = f != null && when {
+                                !corePermsReady -> true
+                                f.id == null -> true
+                                m.connected && (f.grants.isEmpty() || LiveLocationService.active.isEmpty()) -> true
+                                else -> false
+                            }
+                            if (sharingOff) {
+                                Spacer(Modifier.height(6.dp))
+                                Surface(
+                                    onClick = {
+                                        if (missingSteps.isNotEmpty()) skippedSteps = emptySet()
+                                        else onSharing()
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = wfColors.statusWarning.copy(alpha = 0.12f),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(Iconsax.Outline.LocationSlash, null, Modifier.size(20.dp), tint = wfColors.statusWarning)
+                                        Text(
+                                            when {
+                                                !isDeviceLocationEnabled(mapContext) -> "Phone location is off"
+                                                !corePermsReady -> "Permissions needed"
+                                                f?.id == null -> "Create or join a circle to start"
+                                                f.grants.isEmpty() -> "Your location is off"
+                                                else -> "Location sharing is paused"
+                                            },
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = wfColors.statusWarning,
+                                        )
+                                        Text(
+                                            if (f?.id == null) "Set up" else if (!corePermsReady) "Fix" else "Turn on",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         if (section == 2) {
                             Spacer(Modifier.height(8.dp))
                             FamilyNearby(mapState, onPlaces = { onOpenPlaces(PlacesRoute.List) },
@@ -935,37 +1023,6 @@ private fun FullScreenMapScreen(
                                 }
                             }
 
-                            val f = m.family
-                            val sharingOff = f != null && (f.id == null || f.grants.isEmpty() || LiveLocationService.active.isEmpty())
-                            if (sharingOff) {
-                                Spacer(Modifier.height(8.dp))
-                                Surface(
-                                    onClick = onSharing,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = wfColors.statusWarning.copy(alpha = 0.12f),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Icon(Iconsax.Outline.LocationSlash, null, Modifier.size(20.dp), tint = wfColors.statusWarning)
-                                        Text(
-                                            when {
-                                                f?.id == null -> "Create or join a circle to start"
-                                                f.grants.isEmpty() -> "Your location is off"
-                                                else -> "Location sharing is paused"
-                                            },
-                                            Modifier.weight(1f),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = wfColors.statusWarning,
-                                        )
-                                        Text(if (f?.id == null) "Set up" else "Turn on", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
-                                    }
-                                }
-                            }
-
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = { onSelectTab(AppTab.FAMILY) },
@@ -984,6 +1041,13 @@ private fun FullScreenMapScreen(
             Box(Modifier.fillMaxWidth().background(colors.surface)) {
                 CoralPopBottomBar(selected = AppTab.MAP, onSelect = onSelectTab)
             }
+        }
+        if (nextMissingStep != null) {
+            SequentialPermissionSheet(
+                step = nextMissingStep,
+                onDoneStep = { permRefresh++ },
+                onSkip = { skippedSteps = skippedSteps + nextMissingStep },
+            )
         }
     }
 }
@@ -1143,11 +1207,7 @@ private fun Panel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-internal fun FamilyScreen(m: FamilyModel, sharingOnly:Boolean=false, onManage:()->Unit={}, onPermissions:()->Unit={}) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    fun startSharing(action:()->Unit) {
-        if (context.sharingReady()) action() else onPermissions()
-    }
+internal fun FamilyScreen(m: FamilyModel, onInvite: () -> Unit = {}) {
     val f = m.family
     if (f == null) {
         Panel {
@@ -1164,7 +1224,7 @@ internal fun FamilyScreen(m: FamilyModel, sharingOnly:Boolean=false, onManage:()
                 OutlinedButton(onClick = m::refresh, enabled = !m.busy) {
                     Text("Retry", color = MaterialTheme.colorScheme.onSurface)
                 }
-                OutlinedButton(onClick = m::signOut, enabled = !m.busy && m.stop == null && LiveLocationService.active.isEmpty()) {
+                OutlinedButton(onClick = m::signOut, enabled = !m.busy) {
                     Text("Sign out", color = MaterialTheme.colorScheme.onSurface)
                 }
             }
@@ -1177,227 +1237,48 @@ internal fun FamilyScreen(m: FamilyModel, sharingOnly:Boolean=false, onManage:()
         return
     }
 
-    if (!sharingOnly) {
-        ModernCard {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Image(painterResource(R.drawable.wf_invite), null, Modifier.size(48.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Invite family", style = MaterialTheme.typography.titleMedium)
-                    Text("One person per code · Valid for 7 days", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            if (f.people.isEmpty()) Text("Invite another adult to join your circle. Only share the code with the intended person.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (m.invite == null) Primary("Create invitation", ready, m::generate)
-            m.invite?.let { rawCode ->
-                val displayCode = InviteCodes.formatDisplayCode(rawCode)
-                val qrPayload = InviteCodes.qrPayload(rawCode)
-                val qrBitmap = remember(qrPayload) {
-                    InviteCodes.generateQrBitmap(qrPayload, sizePx = 560)?.asImageBitmap()
-                }
-                val clipboard = LocalClipboardManager.current
-                val ctx = LocalContext.current
-                var copied by remember(rawCode) { mutableStateOf(false) }
-                LaunchedEffect(copied) {
-                    if (copied) {
-                        delay(1800L)
-                        copied = false
-                    }
-                }
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Text(
-                            "Scan to join ${f.name.orEmpty().ifBlank { "circle" }}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (qrBitmap != null) {
-                            Surface(
-                                shape = RoundedCornerShape(22.dp),
-                                color = Color.White,
-                                shadowElevation = 2.dp,
-                                border = BorderStroke(1.dp, WithFamTheme.colors.glassBorder),
-                            ) {
-                                Image(
-                                    bitmap = qrBitmap,
-                                    contentDescription = "Invitation QR code",
-                                    modifier = Modifier.size(196.dp).padding(10.dp),
-                                )
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, WithFamTheme.colors.glassBorder),
-                        ) {
-                            SelectionContainer {
-                                Text(
-                                    displayCode,
-                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
-                                    style = MaterialTheme.typography.headlineMedium.copy(
-                                        fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 3.sp,
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Button(
-                                onClick = {
-                                    val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(
-                                            android.content.Intent.EXTRA_TEXT,
-                                            "Join my WithFam circle (${f.name.orEmpty().ifBlank { "Family" }})!\nUse invite code: $displayCode",
-                                        )
-                                    }
-                                    runCatching {
-                                        ctx.startActivity(android.content.Intent.createChooser(share, "Share invite code"))
-                                    }
-                                },
-                                shape = CircleShape,
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                            ) {
-                                Text("Share", style = MaterialTheme.typography.labelLarge)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(displayCode))
-                                    copied = true
-                                },
-                                shape = CircleShape,
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            ) {
-                                Text(if (copied) "Copied!" else "Copy", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                        TextButton({ m.invite = null }) {
-                            Text("Hide code", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
+    ModernCard {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Image(painterResource(R.drawable.wf_invite), null, Modifier.size(48.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Invite family", style = MaterialTheme.typography.titleMedium)
+                Text("One person per code · Valid for 7 days", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (f.people.isEmpty()) {
+            Text("Invite another adult to join your circle. Only share the code with the intended person.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Primary("Create invitation", ready, onInvite)
+    }
 
-        ModernCard {
-            Text("Who can see me", style = MaterialTheme.typography.titleMedium)
-            if (f.people.isEmpty()) Text("When someone joins, you can choose whether to share your location.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            f.people.forEachIndexed { idx, person ->
-                if (idx > 0) HorizontalDivider(color = WithFamTheme.colors.glassBorder)
-                val grant = f.grants.find { it.viewer == person.id }
-                val activeNow = grant != null && grant.id in LiveLocationService.active
-                Row(
-                    Modifier.fillMaxWidth().clickable(onClick = onManage).padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Avatar(person, WithFamTheme.colors.selfAccent, 46.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text(person.name, style = MaterialTheme.typography.titleSmall)
+    ModernCard {
+        Text("Circle members", style = MaterialTheme.typography.titleMedium)
+        if (f.people.isEmpty()) {
+            Text(
+                "Invite family members to add them to your circle.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        f.people.forEachIndexed { idx, person ->
+            if (idx > 0) HorizontalDivider(color = WithFamTheme.colors.glassBorder)
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Avatar(person, WithFamTheme.colors.selfAccent, 46.dp)
+                Column(Modifier.weight(1f)) {
+                    Text(person.name, style = MaterialTheme.typography.titleSmall)
+                    if (!person.phone.isNullOrBlank()) {
                         Text(
-                            when {
-                                grant == null -> "Not sharing"
-                                !activeNow -> "Sharing paused"
-                                grant.battery -> "Location and battery"
-                                else -> "Location only"
-                            },
-                            color = if (activeNow) WithFamTheme.colors.statusLive else MaterialTheme.colorScheme.onSurfaceVariant,
+                            person.phone,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    FamilyCall(person)
-                    Icon(Iconsax.Outline.ArrowRight2, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-            if (f.people.isNotEmpty()) OutlinedButton(onManage, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("Manage sharing", color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        return
-    }
-    if (f.people.isEmpty()) {
-        ModernCard { Text("Invite someone from Family to start sharing.", style = MaterialTheme.typography.bodyMedium) }
-        return
-    }
-    if (f.people.isNotEmpty()) {
-        Text("People you choose can see your precise location, speed and direction, even when the app is closed. We store your latest location online and show it for up to 15 minutes.", style=MaterialTheme.typography.bodyMedium)
-        val everyoneActive = f.people.all { person ->
-            val g = f.grants.find { it.viewer == person.id }
-            g != null && g.id in LiveLocationService.active
-        }
-        if (!everyoneActive) {
-            Panel {
-                Text(
-                    "Sharing with everyone also shares your battery level. You can change this for each person below.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Primary("Share with everyone", ready) {
-                    startSharing { m.shareWithCircle(true) }
-                }
-            }
-        }
-    }
-    f.people.forEach { person ->
-        val grant = f.grants.find { it.viewer == person.id }
-        val isActiveNow = grant != null && grant.id in LiveLocationService.active
-        val statusText = when {
-            isActiveNow -> "Active"
-            grant != null -> "Paused"
-            else -> "Off"
-        }
-        val statusColor = when {
-            isActiveNow -> Color(0xFF1F9D55)
-            grant != null -> Color(0xFFB45309)
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
-        }
-        Panel {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                Avatar(person,Ink,42.dp)
-                Text(person.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = statusColor.copy(alpha = 0.14f),
-                ) {
-                    Text(
-                        statusText,
-                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = statusColor,
-                    )
-                }
-            }
-            if (grant == null || grant.id !in LiveLocationService.active) {
-                fun begin(continuous: Boolean) = startSharing { m.share(person,continuous) }
-                Primary(if (grant == null) "Share until I turn it off" else "Resume sharing", ready) {
-                    begin(grant?.until == null)
-                }
-                if (grant == null) OutlinedButton({ begin(false) }, enabled = ready) {
-                    Text("Share for 1 hour", color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-            if (grant != null) {
-                Text(grant.until?.let { "Sharing until ${stamp.format(it)}" } ?: "Sharing until you stop",style=MaterialTheme.typography.bodySmall)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Battery level, charging and low battery alerts", Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
-                    Switch(checked = grant.battery, onCheckedChange = { m.shareBattery(grant, it) }, enabled = ready)
-                }
-                OutlinedButton({ m.stopSharing(grant.id) }, enabled = m.stop == null) {
-                    Text("Stop sharing", color = MaterialTheme.colorScheme.error)
-                }
+                FamilyCall(person)
             }
         }
     }

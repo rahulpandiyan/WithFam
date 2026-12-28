@@ -375,8 +375,6 @@ private fun PlacesListScreen(
                                 IconButton(onClick = { pendingRemoval = place }) {
                                     Icon(Iconsax.Outline.Trash, "Remove", tint = colors.error, modifier = Modifier.size(20.dp))
                                 }
-                            } else {
-                                Icon(Iconsax.Outline.ArrowRight2, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -516,7 +514,6 @@ private fun AddPlaceScreen(
                         Text("Locate on map", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.onSurface)
                         Text("Move the pin to the exact spot and save", fontSize = 12.sp, color = colors.onSurfaceVariant)
                     }
-                    Icon(Iconsax.Outline.ArrowRight2, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -626,7 +623,6 @@ private fun CandidateRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Icon(Iconsax.Outline.ArrowRight2, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
         }
     }
 }

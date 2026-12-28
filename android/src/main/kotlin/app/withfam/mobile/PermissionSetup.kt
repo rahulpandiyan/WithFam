@@ -33,6 +33,165 @@ import io.github.rabehx.iconsax.outline.*
 internal fun Context.sharingReady() = checkSelfPermission(ACCESS_FINE_LOCATION)==0 &&
     getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 
+internal fun missingAccessSteps(context: Context): List<AccessStep> {
+    val sdk = Build.VERSION.SDK_INT
+    val deviceOn = isDeviceLocationEnabled(context)
+    val precise = context.checkSelfPermission(ACCESS_FINE_LOCATION) == 0
+    val notifications = context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+    val motion = sdk < 29 || context.checkSelfPermission(ACTIVITY_RECOGNITION) == 0
+    val battery = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+    return setupSteps(sdk).filter { step ->
+        when (step) {
+            AccessStep.Location -> !deviceOn || !precise
+            AccessStep.Background -> !precise || !backgroundAllowed(context)
+            AccessStep.Alerts -> !notifications
+            AccessStep.Motion -> !motion
+            AccessStep.Battery -> !battery
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SequentialPermissionSheet(
+    step: AccessStep,
+    onDoneStep: () -> Unit,
+    onSkip: () -> Unit,
+) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val sdk = Build.VERSION.SDK_INT
+    val deviceOn = isDeviceLocationEnabled(context)
+    val precise = context.checkSelfPermission(ACCESS_FINE_LOCATION) == 0
+    val approximate = context.checkSelfPermission(ACCESS_COARSE_LOCATION) == 0
+    val permission = when (step) {
+        AccessStep.Location -> ACCESS_FINE_LOCATION
+        AccessStep.Background -> ACCESS_BACKGROUND_LOCATION
+        AccessStep.Alerts -> if (sdk >= 33) POST_NOTIFICATIONS else null
+        AccessStep.Motion -> ACTIVITY_RECOGNITION
+        AccessStep.Battery -> null
+    }
+    var triedPrompt by remember(step) { mutableStateOf(false) }
+    val batteryExempt = context.getSystemService(PowerManager::class.java)
+        .isIgnoringBatteryOptimizations(context.packageName)
+    val requestable = permission != null && context.checkSelfPermission(permission) != 0 && !triedPrompt
+    val route = destination(step, deviceOn, requestable, batteryExempt = batteryExempt)
+    val (title, why) = when (step) {
+        AccessStep.Location -> "Precise location" to when {
+            !deviceOn -> "Location is off on your phone. Turn it on to see your pin."
+            approximate && !precise -> "Choose precise location for sharing and arrival alerts."
+            else -> "See your pin and compare distances in Nearby."
+        }
+        AccessStep.Background -> "Background location" to
+            "Choose Allow all the time to keep sharing when the app is closed."
+        AccessStep.Alerts -> "Notifications" to "Get SOS, arrival and low battery alerts from your circle."
+        AccessStep.Motion -> "Physical activity" to "Detect trips and use GPS less often when you’re still."
+        AccessStep.Battery -> "Battery settings" to "Allow background use so updates don’t pause or arrive late."
+    }
+
+    fun open(intent: Intent) {
+        runCatching { context.startActivity(intent) }.onFailure {
+            android.widget.Toast.makeText(context, "Unable to open this setting on your phone.", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    fun appDetails() = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
+    fun manageBattery() {
+        val details = Intent("android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL",
+            Uri.parse("package:" + context.packageName)).setPackage("com.android.settings")
+        runCatching { context.startActivity(details) }.onFailure {
+            open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val granted = permission != null && (result[permission] == true || context.checkSelfPermission(permission) == 0)
+        if (granted) onDoneStep() else triedPrompt = true
+    }
+    val batteryResult = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        onDoneStep()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onSkip,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.surface,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Image(
+                painterResource(step.art()),
+                null,
+                Modifier
+                    .fillMaxWidth()
+                    .height(174.dp)
+                    .background(androidx.compose.ui.graphics.Color(0xFFFFF2EC), MaterialTheme.shapes.large)
+                    .padding(12.dp),
+            )
+            Text(title, Modifier.fillMaxWidth(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = colors.onSurface)
+            Text(
+                route.instructions(step, why),
+                Modifier.fillMaxWidth(),
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.onSurfaceVariant,
+            )
+            Primary(
+                if (triedPrompt && permission != null && context.checkSelfPermission(permission) != 0) "Open settings"
+                else route.label(),
+                true,
+            ) {
+                if (triedPrompt && permission != null && context.checkSelfPermission(permission) != 0) {
+                    when (step) {
+                        AccessStep.Background, AccessStep.Location -> open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        AccessStep.Alerts -> open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                        else -> open(appDetails())
+                    }
+                    return@Primary
+                }
+                when (route) {
+                    AccessDestination.DeviceLocation, AccessDestination.LocationAccess ->
+                        open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    AccessDestination.Request -> {
+                        val needed = requireNotNull(permission)
+                        launcher.launch(
+                            if (needed == ACCESS_FINE_LOCATION) arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION)
+                            else arrayOf(needed)
+                        )
+                    }
+                    AccessDestination.Notifications ->
+                        open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    AccessDestination.BatteryRequest -> {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.fromParts("package", context.packageName, null))
+                        try {
+                            batteryResult.launch(intent)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            manageBattery()
+                        } catch (_: SecurityException) {
+                            manageBattery()
+                        }
+                    }
+                    AccessDestination.Battery -> manageBattery()
+                    AccessDestination.AppGuide -> open(appDetails())
+                }
+            }
+            TextButton(onClick = onSkip, Modifier.fillMaxWidth()) {
+                Text("Not now", color = colors.onSurface)
+            }
+        }
+    }
+}
+
 internal enum class AccessStep { Location, Background, Alerts, Motion, Battery }
 
 internal fun setupSteps(api:Int) = buildList {
@@ -179,8 +338,8 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
             Text(if(firstRun) "Set up this phone" else "App permissions",style=MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(6.dp))
             if(firstRun || sharing) Text(when {
-                sharing -> "Sharing needs precise location and notifications. Once both are on, return and tap Share."
-                firstRun -> "Choose what to allow. Your location stays private until you choose who to share with."
+                sharing -> "Precise location and notifications are required for sharing with your circle."
+                firstRun -> "Choose what to allow. Your location is shared only with your family circle."
                 else -> "Tap an option to change it. You can review these settings at any time."
             },style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))

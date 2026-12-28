@@ -194,7 +194,7 @@ internal fun AccountFlow(m: FamilyModel) {
                 else -> "Welcome back"
             },Modifier.fillMaxWidth(),style=MaterialTheme.typography.headlineMedium)
             if (stage == Stage.Path) {
-                Text("Your circle is your private family group. You choose who sees your location.",color=colors.onSurfaceVariant)
+                Text("Everyone in your circle shares location together automatically. Pause anytime.",color=colors.onSurfaceVariant)
                 listOf(false,true).forEach { invited ->
                     Surface(onClick={
                         m.joinFirst = invited

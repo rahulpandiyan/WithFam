@@ -447,12 +447,12 @@ class CheckInApi {
             enroll(db.batch().update(ref, "used", uid), cid, normalized, phone)
         } catch (e: ApiFailure) { throw ApiFailure(400) }
     }
-    fun share(person: Person, continuous: Boolean): Permission {
+    fun share(person: Person, continuous: Boolean, shareBattery: Boolean = true): Permission {
         val ref = shareRef(uid,person.id)
         val expiry = if (continuous) null else Date(System.currentTimeMillis()+3540000)
-        // Battery sharing defaults ON for trusted family grants (still toggleable in Family settings).
+        // Battery sharing defaults ON for trusted family grants (controlled at the circle level).
         ref.set(mapOf("id" to UUID.randomUUID().toString(),"from" to FieldValue.serverTimestamp(),
-            "ongoing" to continuous,"until" to expiry,"shareBattery" to true)).resultOrThrow()
+            "ongoing" to continuous,"until" to expiry,"shareBattery" to shareBattery)).resultOrThrow()
         return ref.read().permission(person.id) ?: throw ApiFailure(409)
     }
     private fun remove(grants: List<Permission>) {
@@ -466,6 +466,7 @@ class CheckInApi {
         }
         if (grants.isNotEmpty()) batch.commit().resultOrThrow()
     }
+    fun revokeGrants(grants: List<Permission>) = remove(grants)
     fun revoke(id: UUID) = remove(family().grants.filter { it.id == id })
     fun pause() = remove(family().grants)
 }

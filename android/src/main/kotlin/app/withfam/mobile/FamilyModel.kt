@@ -94,6 +94,11 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun <T> io(block: () -> T) = withContext(Dispatchers.IO) { block() }
 
+    val circleSharingPaused: Boolean
+        get() = prefs.getBoolean("circle_sharing_paused", false)
+    val circleBatteryEnabled: Boolean
+        get() = prefs.getBoolean("circle_share_battery", true)
+
     private fun sync(action: suspend () -> Unit = {}) {
         if (busy) return
         busy = true
@@ -103,7 +108,33 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                 if (name == null) return@launch
                 stop = prefs.getString("stop", null)
                 applyStop()
-                val current = io { api.family() }
+                var current = io { api.family() }
+                if (current.id != null && current.people.isNotEmpty() && !circleSharingPaused && stop == null &&
+                    getApplication<Application>().sharingReady()
+                ) {
+                    val missing = current.people.filter { p -> current.grants.none { it.viewer == p.id } }
+                    val batteryOn = circleBatteryEnabled
+                    if (missing.isNotEmpty()) {
+                        for (person in missing) {
+                            runCatching { io { api.share(person, true, batteryOn) } }
+                        }
+                        current = io { api.family() }
+                    }
+                    for (grant in current.grants) {
+                        if (grant.id !in LiveLocationService.active) {
+                            val peerName = current.people.firstOrNull { it.id == grant.viewer }?.name.orEmpty()
+                            runCatching {
+                                LiveLocationService.start(
+                                    getApplication(),
+                                    grant.id,
+                                    grant.until?.toEpochMilli() ?: Long.MAX_VALUE,
+                                    peerName,
+                                    grant.from.toEpochMilli() + 1,
+                                )
+                            }
+                        }
+                    }
+                }
                 (LiveLocationService.active - current.audience).forEach { LiveLocationService.remove(getApplication(), it) }
                 family = current
                 saveCachedFamily(current)
@@ -406,30 +437,50 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOut() {
-        if (busy || stop != null || family?.grants?.isNotEmpty() == true || LiveLocationService.active.isNotEmpty()) return
-        CheckInApi.auth.signOut()
+        if (busy) return
+        busy = true
+        val app = getApplication<Application>()
+        val cachedGrants = family?.grants.orEmpty()
+        val shouldRevoke = family?.id != null &&
+            (cachedGrants.isNotEmpty() || stop != null || LiveLocationService.active.isNotEmpty())
+        LiveLocationService.remove(app, null)
+        controller.pause()
+        controller.resume()
         viewModelScope.launch {
+            if (shouldRevoke && CheckInApi.auth.currentUser != null) {
+                val done = CompletableDeferred<Unit>()
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching {
+                        if (cachedGrants.isNotEmpty()) api.revokeGrants(cachedGrants) else api.pause()
+                    }
+                    done.complete(Unit)
+                }
+                withTimeoutOrNull(4_000L) { done.await() }
+            }
+            CheckInApi.auth.signOut()
             runCatching {
-                androidx.credentials.CredentialManager.create(getApplication<Application>())
+                androidx.credentials.CredentialManager.create(app)
                     .clearCredentialState(androidx.credentials.ClearCredentialStateRequest())
             }
+            prefs.edit().clear().putBoolean("hasAccount", true).apply()
+            stop = null
+            events = emptyList()
+            initialEventsLoaded = false
+            joinFirst = false
+            creating = false
+            family = null
+            name = null
+            pins = emptyList()
+            places = emptyList()
+            arrivalPatterns = emptyList()
+            lateArrivalAlerts = emptyList()
+            placesRuleBlocked = false
+            stayAnchors.clear()
+            invite = null
+            notice = null
+            error = null
+            busy = false
         }
-        prefs.edit().clear().putBoolean("hasAccount",true).apply()
-        events = emptyList()
-        initialEventsLoaded = false
-        joinFirst = false
-        creating = false
-        family = null
-        name = null
-        pins = emptyList()
-        places = emptyList()
-        arrivalPatterns = emptyList()
-        lateArrivalAlerts = emptyList()
-        placesRuleBlocked = false
-        stayAnchors.clear()
-        invite = null
-        notice = null
-        error = null
     }
 
     var connected by mutableStateOf(false)
@@ -442,6 +493,16 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
 
     fun shareBattery(grant: Permission, enabled: Boolean) = sync {
         io { api.battery(grant,enabled) }
+        if (enabled) LiveLocationService.running?.refreshPower()
+    }
+
+    /** Updates battery & charging sharing for every member of the circle together. */
+    fun shareBatteryCircle(enabled: Boolean) = sync {
+        prefs.edit().putBoolean("circle_share_battery", enabled).apply()
+        val grants = family?.grants.orEmpty()
+        for (grant in grants) {
+            io { api.battery(grant, enabled) }
+        }
         if (enabled) LiveLocationService.running?.refreshPower()
     }
 
@@ -533,9 +594,15 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                     val people = peers.map { doc ->
                         Person(doc.id,doc.getString("name").orEmpty(),false,doc.getBlob("photo"),doc.getString("phone")?.takeIf { it.isNotBlank() })
                     }
+                    val previousIds = current.people.map { it.id }.toSet()
                     val updated = current.copy(people = people,photo = roster.documents.find { it.id == me }?.getBlob("photo"),myPhone = roster.documents.find { it.id==me }?.getString("phone"))
                     family = updated
                     saveCachedFamily(updated)
+                    if (people.any { it.id !in previousIds } && !circleSharingPaused && stop == null &&
+                        getApplication<Application>().sharingReady()
+                    ) {
+                        sync()
+                    }
                     pins = emptyList()
                     coroutineScope {
                         for (peer in people) {
@@ -602,6 +669,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
     fun join(code: String, phone: String? = null) = sync {
         val usePhone = phone?.takeIf { it.isNotBlank() } ?: savedPhone()
         if (usePhone != null) prefs.edit().putString("profilePhone", usePhone).apply()
+        prefs.edit().putBoolean("circle_sharing_paused", false).apply()
         io { api.join(code, usePhone) }
     }
     fun generate() = sync { invite = io { api.invite(family!!.id!!) } }
@@ -620,12 +688,14 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
 
     /** Creates/resumes sharing grants (battery ON by default) for every member of the circle in one tap. */
     fun shareWithCircle(continuous: Boolean = true) = sync {
+        prefs.edit().putBoolean("circle_sharing_paused", false).apply()
         val f = family ?: return@sync
         if (f.people.isEmpty()) return@sync
+        val batteryOn = circleBatteryEnabled
         var started = 0
         for (person in f.people) {
             val existing = f.grants.find { it.viewer == person.id }
-            val grant = existing ?: io { api.share(person, continuous) }
+            val grant = existing ?: io { api.share(person, continuous, batteryOn) }
             try {
                 LiveLocationService.start(
                     getApplication(),
@@ -641,13 +711,15 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                 notice = "Location permission required."
             }
         }
-        if (started > 0) notice = "Sharing with your whole circle."
+        if (started > 0) notice = "Location sharing is on for your circle."
     }
 
     fun stopSharing(id: UUID? = null) {
         LiveLocationService.remove(getApplication(), id)
         stop = id?.toString() ?: "all"
-        prefs.edit().putString("stop", stop).apply()
+        val edit = prefs.edit().putString("stop", stop)
+        if (id == null) edit.putBoolean("circle_sharing_paused", true)
+        edit.apply()
         controller.pause()
 
         notice = null

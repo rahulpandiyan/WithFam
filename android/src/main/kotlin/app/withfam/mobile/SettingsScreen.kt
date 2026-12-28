@@ -23,8 +23,8 @@ import io.github.rabehx.iconsax.Iconsax
 import io.github.rabehx.iconsax.outline.*
 
 internal enum class PreferencePage(val title: String) {
-    Home("Settings"), Account("Personal details"), Sharing("Location sharing"),
-    Rides("Ride settings"), Permissions("App permissions"), Device("Phone status"), Contacts("Emergency contacts")
+    Home("Settings"), Account("Personal details"),
+    Rides("Crash detection"), Permissions("App permissions"), Contacts("Emergency contacts")
 }
 
 @Composable
@@ -36,7 +36,7 @@ internal fun SettingsButton(open: () -> Unit, floating: Boolean = false) {
 }
 
 @Composable
-private fun PreferenceRow(icon: ImageVector, label: String, summary: String, action: () -> Unit) {
+private fun PreferenceRow(icon: ImageVector, label: String, summary: String = "", action: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().clickable(onClick=action).padding(vertical=12.dp),
         horizontalArrangement=Arrangement.spacedBy(14.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -45,9 +45,8 @@ private fun PreferenceRow(icon: ImageVector, label: String, summary: String, act
         }
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
             Text(label,style=MaterialTheme.typography.titleSmall)
-            Text(summary,style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
+            if (summary.isNotEmpty()) Text(summary,style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
         }
-        Icon(Iconsax.Outline.ArrowRight2,null,Modifier.size(17.dp),tint=c.onSurfaceVariant)
     }
 }
 
@@ -101,13 +100,11 @@ internal fun SettingsScreen(
                                 Text(m.name.orEmpty(),style=MaterialTheme.typography.titleMedium)
                                 Text("Personal details",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
                             }
-                            Icon(Iconsax.Outline.ArrowRight2,null,Modifier.size(17.dp))
                         }
                         HorizontalDivider()
                         Text("Your circle",Modifier.padding(top=18.dp,bottom=4.dp),style=MaterialTheme.typography.titleMedium)
-                        PreferenceRow(Iconsax.Outline.Location,"Location sharing","Choose who sees your location and battery") { page=PreferencePage.Sharing }
                         PreferenceRow(Iconsax.Outline.Map,"Saved places","Home, work and other places you share",onPlaces)
-                        PreferenceRow(Iconsax.Outline.Car,"Ride settings","Automatic checks and travel labels") { page=PreferencePage.Rides }
+                        PreferenceRow(Iconsax.Outline.Car,"Crash detection","Automatic detection while travelling") { page=PreferencePage.Rides }
                         PreferenceRow(Iconsax.Outline.Call,"Emergency contacts","Manage numbers for calls and WhatsApp") { page=PreferencePage.Contacts }
                         HorizontalDivider()
                         Text("This phone",Modifier.padding(top=18.dp,bottom=4.dp),style=MaterialTheme.typography.titleMedium,color=colors.onSurface)
@@ -137,9 +134,8 @@ internal fun SettingsScreen(
                             else context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+context.packageName)))
                         }
                         PreferenceRow(Iconsax.Outline.Gps,"App permissions","Location, alerts, activity and battery") { page=PreferencePage.Permissions }
-                        PreferenceRow(Iconsax.Outline.ShieldTick,"Phone status","Check what may be slowing updates") { page=PreferencePage.Device }
                         HorizontalDivider()
-                        PreferenceRow(Iconsax.Outline.Logout,"Sign out","Review sharing before you leave") { page=PreferencePage.Account; confirm=true }
+                        PreferenceRow(Iconsax.Outline.Logout,"Sign out") { confirm=true }
                         Text("WithFam " + BuildConfig.VERSION_NAME,Modifier.padding(vertical=20.dp),style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
                     PreferencePage.Account -> {
@@ -155,25 +151,13 @@ internal fun SettingsScreen(
                         }
                         HorizontalDivider()
                         Text("Sign out",style=MaterialTheme.typography.titleMedium)
-                        val allowed=family!=null && family.grants.isEmpty() && LiveLocationService.active.isEmpty() && m.stop==null
-                        if(!allowed) {
-                            Text("To sign out, first stop sharing with everyone in your circle. You can turn sharing back on after you sign in.")
-                            TextButton({confirm=false;accountParent=true;page=PreferencePage.Sharing}) { Text("Manage sharing",color=colors.secondary) }
-                        }
-                        if(allowed) OutlinedButton({confirm=true},enabled=!m.busy,modifier=Modifier.fillMaxWidth()) {
-                            Icon(Iconsax.Outline.Logout,null,Modifier.size(20.dp))
+                        OutlinedButton({confirm=true},enabled=!m.busy,modifier=Modifier.fillMaxWidth()) {
+                            Icon(Iconsax.Outline.Logout,null,Modifier.size(20.dp),tint=colors.error)
                             Spacer(Modifier.width(8.dp))
-                            Text("Sign out",color=if(allowed) colors.error else colors.onSurfaceVariant)
+                            Text(if(m.busy) "Signing out…" else "Sign out",color=colors.error)
                         }
-                        if(confirm && allowed) AlertDialog(onDismissRequest={confirm=false},
-                            title={ Text("Sign out on this phone?") },
-                            text={ Text("You’ll stay in your circle. Sign in again to see your family map.") },
-                            confirmButton={ TextButton({confirm=false;m.signOut()}) { Text("Sign out",color=colors.error) } },
-                            dismissButton={ TextButton({confirm=false}) { Text("Cancel",color=colors.onSurface) } })
                     }
                     PreferencePage.Permissions -> Unit
-                    PreferencePage.Sharing -> FamilyScreen(m,sharingOnly=true,onPermissions={reviewSharing=true})
-                    PreferencePage.Device -> LocationHealthCard()
                     PreferencePage.Contacts -> EmergencyContacts(m.family?.people.orEmpty())
                     PreferencePage.Rides -> {
                         val prefs=remember(m.currentUid){ EncryptedCheckInQueueStore(context.applicationContext).preferences }
@@ -181,6 +165,23 @@ internal fun SettingsScreen(
                     }
                 }
             }
+        }
+        if(confirm) {
+            AlertDialog(
+                onDismissRequest = { confirm = false },
+                title = { Text("Sign out?") },
+                text = { Text("Are you sure you want to sign out?") },
+                confirmButton = {
+                    TextButton({ confirm = false; m.signOut() }, enabled = !m.busy) {
+                        Text("Sign out", color = colors.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton({ confirm = false }) {
+                        Text("Cancel", color = colors.onSurface)
+                    }
+                },
+            )
         }
     }
 }

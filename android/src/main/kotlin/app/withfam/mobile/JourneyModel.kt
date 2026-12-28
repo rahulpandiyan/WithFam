@@ -105,7 +105,12 @@ private fun formatDistance(meters: Double): String =
     else String.format(Locale.US, "%.1f km", meters / 1000.0)
 
 @Composable
-fun JourneysScreen(m: FamilyModel, onOpenFamily: () -> Unit = {}, onRideSettings: () -> Unit = {}) {
+fun JourneysScreen(
+    m: FamilyModel,
+    onOpenFamily: () -> Unit = {},
+    onRideSettings: () -> Unit = {},
+    onOpenRideCheck: () -> Unit = {},
+) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val wfColors = WithFamTheme.colors
@@ -161,7 +166,6 @@ fun JourneysScreen(m: FamilyModel, onOpenFamily: () -> Unit = {}, onRideSettings
                     style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
                 if (trips.isNotEmpty()) Text(formatDistance(trips.sumOf { it.distanceMeters }), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.ExtraBold)
             }
-            TextButton(onClick = onRideSettings) { Text("Ride settings",color=colors.onSurface) }
         }
         if (daily.any { it.isNotEmpty() }) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(3.dp)) {
@@ -211,9 +215,52 @@ fun JourneysScreen(m: FamilyModel, onOpenFamily: () -> Unit = {}, onRideSettings
     // 3. Show late-arrival alerts ONLY when someone is actually overdue (learning stays silent!).
     LateArrivalsCard(m.lateArrivalAlerts, m.family?.people.orEmpty())
 
-    // 4. Ride check & settings grouped cleanly inside one visual section.
+    // 4. Compact Crash detection status card (runs automatically when travelling).
     if (!rideActive) {
-        RideCard(m)
+        val rs = RideGuard.ui
+        val statusLabel = if (rs.active) "Active" else "On"
+        val statusColor = if (rs.active) wfColors.statusLive else Coral
+        ModernCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenRideCheck),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .background(statusColor.copy(alpha = 0.14f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Iconsax.Outline.Car, null, Modifier.size(24.dp), tint = statusColor)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Crash detection", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                        Surface(shape = CircleShape, color = statusColor.copy(alpha = 0.14f)) {
+                            Text(
+                                statusLabel,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = statusColor,
+                            )
+                        }
+                    }
+                    Text(
+                        if (rs.active) "Monitoring this trip · Peak ${rs.peak} km/h"
+                        else "Turns on automatically when you travel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+        }
     }
 
     // Legacy active timer banner shown ONLY if an old timer is still running.

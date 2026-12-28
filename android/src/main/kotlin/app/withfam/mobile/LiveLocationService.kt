@@ -268,7 +268,7 @@ class LiveLocationService : Service(), LocationListener {
             transport.stop()
             probe.close()
             hints.close()
-            prefs.edit().remove("ongoing").putString("stop", "all").apply()
+            prefs.edit().remove("ongoing").putString("stop", "all").putBoolean("circle_sharing_paused", true).apply()
             cancelKeepAlive(this)
             status = "Stopped locally · confirming with server"
             notifications.notify(41, notification())
@@ -286,8 +286,13 @@ class LiveLocationService : Service(), LocationListener {
         if (intent?.hasExtra("id") != true) {
             val hasOngoing = !prefs.contains("stop") &&
                 !prefs.getStringSet("ongoing", emptySet()).isNullOrEmpty()
+            runCatching { startForeground(41, notification()) }
+            if (!hasOngoing || !allowed() || !backgroundAllowed(this)) {
+                stopSelf(startId)
+                return START_NOT_STICKY
+            }
             restore()
-            return if (hasOngoing && allowed() && backgroundAllowed(this)) START_STICKY else START_NOT_STICKY
+            return START_STICKY
         }
         val id = UUID.fromString(intent.getStringExtra("id"))
         val until = intent.getLongExtra("until", 0)
@@ -471,16 +476,14 @@ class LiveLocationService : Service(), LocationListener {
     private fun startDetectedTrip() {
         val uid=CheckInApi.auth.currentUser?.uid ?: return
         if (pauseUntilStop || RideGuard.ui.active || autoStart?.isActive==true ||
-            !prefs.getBoolean("autoRide.$uid",false)) return
+            !prefs.getBoolean("autoRide.$uid",true)) return
         if (SystemClock.elapsedRealtime()<retryTripAt) return
         retryTripAt=SystemClock.elapsedRealtime()+30000
         autoStart=scope.launch {
             val family=try { withContext(Dispatchers.IO) { api.family() } } catch (_: IOException) { return@launch }
             if (uid!=CheckInApi.auth.currentUser?.uid || !trips.travelling || !checkAccess() ||
-                !prefs.getBoolean("autoRide.$uid",false) || pauseUntilStop || RideGuard.ui.active) return@launch
-            val approved=prefs.getStringSet("autoCircle.$uid",emptySet()).orEmpty()
-            val notify=approved.isNotEmpty() && approved==family.people.map { it.id }.toSet() &&
-                prefs.getString("autoGroup.$uid",null)==family.id
+                !prefs.getBoolean("autoRide.$uid",true) || pauseUntilStop || RideGuard.ui.active) return@launch
+            val notify=family.people.isNotEmpty() && prefs.getBoolean("autoNotify.$uid",true)
             ride.start(family,notify,false,detected=true)
             pauseUntilStop=RideGuard.ui.detected
         }
@@ -638,7 +641,7 @@ class LiveLocationService : Service(), LocationListener {
         }
         val powerNow=BatteryHealth.fromAndroid(this)
         lastFix=point.localPin().copy(travel=activity,battery=powerNow.percent,charging=powerNow.charging)
-        val shareMode=prefs.getBoolean("shareMode.${CheckInApi.auth.currentUser?.uid}",false)
+        val shareMode=true
         val observed = MotionClassifier.classify(MotionSample(distance,
             elapsed - (old?.elapsedRealtimeNanos?.div(1000000) ?: elapsed),speed,
             point.accuracy + (old?.accuracy ?: 0f)))
@@ -821,7 +824,7 @@ class SharingKeepAliveWorker(
             LiveLocationService.cancelKeepAlive(context)
             return Result.success()
         }
-        if (LiveLocationService.active.isNotEmpty() || !backgroundAllowed(context)) return Result.success()
+        if (LiveLocationService.active.isNotEmpty() || !context.sharingReady() || !backgroundAllowed(context)) return Result.success()
         return try {
             context.startForegroundService(Intent(context, LiveLocationService::class.java))
             Result.success()
@@ -844,7 +847,7 @@ class RestoreSharing : BroadcastReceiver() {
         val prefs = EncryptedCheckInQueueStore(context).preferences
         if (prefs.contains("stop") || prefs.getStringSet("ongoing", emptySet()).isNullOrEmpty()) return
         LiveLocationService.scheduleKeepAlive(context)
-        if (!backgroundAllowed(context)) return
+        if (!context.sharingReady() || !backgroundAllowed(context)) return
         try {
             context.startForegroundService(Intent(context, LiveLocationService::class.java))
         } catch (_: IllegalStateException) {

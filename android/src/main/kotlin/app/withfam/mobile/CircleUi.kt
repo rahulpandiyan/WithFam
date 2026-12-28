@@ -370,7 +370,6 @@ internal fun FamilyNearby(state: FamilyMapState, onPlaces: () -> Unit, onMember:
                         Text("Closest fit for ${choice.count} people. The farthest is $km km away in a straight line.",
                             style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
-                    Icon(Iconsax.Outline.ArrowRight2,"Compare distances",Modifier.size(18.dp))
                 }
             }
         }
