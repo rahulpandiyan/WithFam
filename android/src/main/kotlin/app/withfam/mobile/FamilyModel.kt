@@ -27,17 +27,23 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         runCatching {
             val peopleArr = org.json.JSONArray()
             f.people.forEach { p ->
-                peopleArr.put(
-                    org.json.JSONObject()
-                        .put("id", p.id)
-                        .put("name", p.name)
-                        .put("phone", p.phone.orEmpty())
-                )
+            peopleArr.put(
+                org.json.JSONObject()
+                    .put("id", p.id)
+                    .put("name", p.name)
+                    .put("phone", p.phone.orEmpty())
+                    .put("bubbleAllowed", p.bubbleAllowed)
+                    .put("bubbleUntil", p.bubbleUntil?.toEpochMilli() ?: 0L)
+            )
             }
             val obj = org.json.JSONObject()
                 .put("id", id)
                 .put("name", f.name.orEmpty())
                 .put("myPhone", f.myPhone.orEmpty())
+                .put("ownerUid", f.ownerUid.orEmpty())
+                .put("bubbleEnabled", f.bubbleEnabled)
+                .put("myBubbleAllowed", f.myBubbleAllowed)
+                .put("myBubbleUntil", f.myBubbleUntil?.toEpochMilli() ?: 0L)
                 .put("people", peopleArr)
             prefs.edit().putString("cached_family", obj.toString()).apply()
         }
@@ -56,6 +62,8 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                 name = p.optString("name"),
                 sharesLocation = false,
                 phone = p.optString("phone").takeIf { it.isNotBlank() },
+                bubbleAllowed = p.optBoolean("bubbleAllowed", true),
+                bubbleUntil = p.optLong("bubbleUntil", 0L).takeIf { it > 0L }?.let(Instant::ofEpochMilli),
             )
         }
         Family(
@@ -64,6 +72,10 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
             people = people,
             grants = emptyList(),
             myPhone = obj.optString("myPhone").takeIf { it.isNotBlank() },
+            ownerUid = obj.optString("ownerUid").takeIf { it.isNotBlank() },
+            bubbleEnabled = obj.optBoolean("bubbleEnabled", true),
+            myBubbleAllowed = obj.optBoolean("myBubbleAllowed", true),
+            myBubbleUntil = obj.optLong("myBubbleUntil", 0L).takeIf { it > 0L }?.let(Instant::ofEpochMilli),
         )
     }.getOrNull()
     var pins by mutableStateOf(emptyList<Pin>())
@@ -538,6 +550,18 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         try {
             coroutineScope {
                 launch {
+                    api.circleMeta(cid).collect { snap ->
+                        val current = family?.takeIf { it.id == cid } ?: return@collect
+                        val updated = current.copy(
+                            name = snap.getString("name")?.takeIf { it.isNotBlank() } ?: current.name,
+                            ownerUid = snap.getString("owner") ?: current.ownerUid,
+                            bubbleEnabled = snap.getBoolean("bubbleEnabled") ?: true,
+                        )
+                        family = updated
+                        saveCachedFamily(updated)
+                    }
+                }
+                launch {
                     api.places(cid).collect { list ->
                         if (list == null) {
                             placesRuleBlocked = true
@@ -593,12 +617,37 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                         return@collectLatest
                     }
                     val peers = roster.documents.filter { it.id != me }
+                    val selfDoc = roster.documents.find { it.id == me }
+                    if (selfDoc == null) {
+                        LiveLocationService.remove(getApplication(), null)
+                        prefs.edit().remove("cached_family").remove("stop").apply()
+                        stayAnchors.clear()
+                        pins = emptyList()
+                        family = Family(null, null, emptyList(), emptyList())
+                        notice = "You are no longer in this circle."
+                        return@collectLatest
+                    }
                     val current = family?.takeIf { it.id == cid } ?: return@collectLatest
                     val people = peers.map { doc ->
-                        Person(doc.id,doc.getString("name").orEmpty(),false,doc.getBlob("photo"),doc.getString("phone")?.takeIf { it.isNotBlank() })
+                        val existingShare = current.people.find { it.id == doc.id }?.sharesLocation == true
+                        Person(
+                            id = doc.id,
+                            name = doc.getString("name").orEmpty(),
+                            sharesLocation = existingShare,
+                            photo = doc.getBlob("photo"),
+                            phone = doc.getString("phone")?.takeIf { it.isNotBlank() },
+                            bubbleAllowed = doc.getBoolean("bubbleAllowed") ?: true,
+                            bubbleUntil = doc.getDate("bubbleUntil")?.toInstant(),
+                        )
                     }
                     val previousIds = current.people.map { it.id }.toSet()
-                    val updated = current.copy(people = people,photo = roster.documents.find { it.id == me }?.getBlob("photo"),myPhone = roster.documents.find { it.id==me }?.getString("phone"))
+                    val updated = current.copy(
+                        people = people,
+                        photo = selfDoc?.getBlob("photo"),
+                        myPhone = selfDoc?.getString("phone"),
+                        myBubbleAllowed = selfDoc?.getBoolean("bubbleAllowed") ?: true,
+                        myBubbleUntil = selfDoc?.getDate("bubbleUntil")?.toInstant(),
+                    )
                     family = updated
                     saveCachedFamily(updated)
                     if (people.any { it.id !in previousIds } && !circleSharingPaused && stop == null &&
@@ -676,6 +725,84 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         io { api.join(code, usePhone) }
     }
     fun generate() = sync { invite = io { api.invite(family!!.id!!) } }
+
+    fun renameCircle(newName: String) = sync {
+        val cid = family?.id ?: return@sync
+        val clean = newName.trim().take(48)
+        if (clean.isEmpty()) {
+            error = "Enter a circle name."
+            return@sync
+        }
+        io { api.renameCircle(cid, clean) }
+        notice = "Circle renamed to $clean."
+    }
+
+    fun setCircleBubbleEnabled(enabled: Boolean) = sync {
+        val cid = family?.id ?: return@sync
+        io { api.setCircleBubbleEnabled(cid, enabled) }
+        notice = if (enabled) "Bubble mode enabled for the circle." else "Bubble mode turned off for the circle."
+    }
+
+    fun setMemberBubbleAllowed(memberUid: String, allowed: Boolean) = sync {
+        val cid = family?.id ?: return@sync
+        io { api.setMemberBubbleAllowed(cid, memberUid, allowed) }
+        val memberName = family?.people?.find { it.id == memberUid }?.name ?: "Member"
+        notice = if (allowed) "Bubble allowed for $memberName." else "Bubble turned off for $memberName."
+    }
+
+    fun setMyBubble(durationMinutes: Int?) = sync {
+        val cid = family?.id ?: return@sync
+        val until = durationMinutes?.takeIf { it > 0 }?.let { Instant.now().plusSeconds(it * 60L) }
+        io { api.setMyBubble(cid, until) }
+        notice = if (until == null) {
+            "Bubble ended. Sharing normal location."
+        } else {
+            val hours = durationMinutes / 60
+            if (hours >= 1 && durationMinutes % 60 == 0) {
+                "Bubble on for $hours h. Others see a ~1 km area."
+            } else {
+                "Bubble on for $durationMinutes min. Others see a ~1 km area."
+            }
+        }
+    }
+
+    fun transferAdmin(newOwnerUid: String) = sync {
+        val cid = family?.id ?: return@sync
+        io { api.transferAdmin(cid, newOwnerUid) }
+        val memberName = family?.people?.find { it.id == newOwnerUid }?.name ?: "Member"
+        notice = "$memberName is now the circle admin."
+    }
+
+    fun removeMember(memberUid: String) = sync {
+        val cid = family?.id ?: return@sync
+        val memberName = family?.people?.find { it.id == memberUid }?.name ?: "Member"
+        io { api.removeMember(cid, memberUid) }
+        pins = pins.filterNot { it.subject == memberUid }
+        notice = "$memberName was removed from the circle."
+    }
+
+    fun leaveCircle(onLeft: () -> Unit = {}) {
+        val f = family ?: return
+        val cid = f.id ?: return
+        val isAdmin = f.isAdmin(currentUid)
+        if (isAdmin && f.people.isNotEmpty()) {
+            error = "Transfer admin to another member before leaving."
+            return
+        }
+        val dissolveIfSolo = isAdmin && f.people.isEmpty()
+        sync {
+            io { api.leaveCircle(cid, dissolveIfSolo) }
+            LiveLocationService.remove(getApplication(), null)
+            prefs.edit().remove("cached_family").remove("stop").putBoolean("circle_sharing_paused", false).apply()
+            stayAnchors.clear()
+            pins = emptyList()
+            places = emptyList()
+            events = emptyList()
+            lateArrivalAlerts = emptyList()
+            notice = if (dissolveIfSolo) "Circle closed." else "You left the circle."
+            onLeft()
+        }
+    }
     fun share(person: Person, continuous: Boolean) = sync {
         val existing = family!!.grants.find { it.viewer == person.id }
         val grant = existing ?: io { api.share(person, continuous) }

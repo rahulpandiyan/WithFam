@@ -53,6 +53,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -180,6 +181,7 @@ private fun WithFamApp(
     var settings by rememberSaveable(m.name) { mutableStateOf<PreferencePage?>(null) }
     var placesRoute by remember(m.name) { mutableStateOf<PlacesRoute?>(null) }
     var inviteOpen by rememberSaveable(m.name) { mutableStateOf(false) }
+    var manageCircleOpen by rememberSaveable(m.name) { mutableStateOf(false) }
     var rideCheckOpen by rememberSaveable(m.name) { mutableStateOf(false) }
     var selectedTripMemberId by rememberSaveable(m.name) { mutableStateOf<String?>(null) }
     var sosPracticeMode by remember(m.name) { mutableStateOf<Boolean?>(null) }
@@ -235,7 +237,7 @@ private fun WithFamApp(
         return
     }
 
-    LaunchedEffect(rideState.deadline) { if (rideState.deadline > 0L) { settings = null; placesRoute = null; inviteOpen = false; rideCheckOpen = false; selectedTripMemberId = null; sosPracticeMode = null } }
+    LaunchedEffect(rideState.deadline) { if (rideState.deadline > 0L) { settings = null; placesRoute = null; inviteOpen = false; manageCircleOpen = false; rideCheckOpen = false; selectedTripMemberId = null; sosPracticeMode = null } }
     sosPracticeMode?.let { practice ->
         SosScreen(
             m = m,
@@ -249,6 +251,14 @@ private fun WithFamApp(
     }
     if (inviteOpen) {
         InviteScreen(m) { inviteOpen = false }
+        return
+    }
+    if (manageCircleOpen) {
+        CircleManagementScreen(
+            m = m,
+            onInvite = { inviteOpen = true },
+            onClose = { manageCircleOpen = false },
+        )
         return
     }
     if (rideCheckOpen) {
@@ -370,7 +380,11 @@ private fun WithFamApp(
                         onOpenMemberTrips = { selectedTripMemberId = it },
                     )
                     AppTab.SAFETY -> SafetyScreen(m, onOpenSos = { sosPracticeMode = it }, onContacts = { settings = PreferencePage.Contacts })
-                    AppTab.FAMILY -> FamilyScreen(m) { inviteOpen = true }
+                    AppTab.FAMILY -> FamilyScreen(
+                        m = m,
+                        onInvite = { inviteOpen = true },
+                        onManageCircle = { manageCircleOpen = true },
+                    )
                     AppTab.MAP -> Unit
                 }
             }
@@ -1244,7 +1258,11 @@ private fun Panel(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-internal fun FamilyScreen(m: FamilyModel, onInvite: () -> Unit = {}) {
+internal fun FamilyScreen(
+    m: FamilyModel,
+    onInvite: () -> Unit = {},
+    onManageCircle: () -> Unit = {},
+) {
     val f = m.family
     if (f == null) {
         Panel {
@@ -1272,6 +1290,57 @@ internal fun FamilyScreen(m: FamilyModel, onInvite: () -> Unit = {}) {
     if (f.id == null) {
         CircleSetup(m)
         return
+    }
+
+    ModernCard {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        f.name ?: "My circle",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (f.isAdmin(m.currentUid)) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Coral.copy(alpha = if (WithFamTheme.isDark) 0.22f else 0.12f),
+                        ) {
+                            Text(
+                                "Admin",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Coral,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    if (f.isAdmin(m.currentUid)) "Rename circle, Bubble access, members"
+                    else "Bubble privacy, members, leave circle",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(
+                onClick = onManageCircle,
+                enabled = !m.busy,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Text("Manage circle", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelLarge)
+            }
+        }
     }
 
     ModernCard {

@@ -145,6 +145,10 @@ fun rememberFamilyMapState(m: FamilyModel): FamilyMapState {
         ?.copy(battery = power.percent, charging = power.charging)
     val pins = (listOfNotNull(local) + m.pins)
         .filter { now - it.time.toEpochMilli() < 900000 }
+        .map { pin ->
+            val person = members.find { it.id == pin.subject }
+            if (person != null) BubblePrivacy.maskPin(pin, person, now) else pin
+        }
     return FamilyMapState(
         pins = pins,
         members = members,
@@ -247,6 +251,38 @@ internal fun rememberDeviceHeading(): Float? {
 private fun angularDiff(a: Float, b: Float): Float {
     val d = abs(a - b) % 360f
     return if (d > 180f) 360f - d else d
+}
+
+/**
+ * Deterministic ~1 km neighborhood coarsening for Bubble privacy mode.
+ * Snaps peers' coordinates to a fixed 0.01° cell center so GPS jitter cannot leak
+ * an exact position while keeping the ~1.1 km circle honest and centered.
+ */
+internal object BubblePrivacy {
+    const val BUBBLE_RADIUS_METERS = 550.0
+    const val CELL_DEGREES = 0.01
+
+    fun cellCenter(lat: Double, lon: Double): Pair<Double, Double> {
+        val cLat = (floor(lat / CELL_DEGREES) + 0.5) * CELL_DEGREES
+        val cLon = (floor(lon / CELL_DEGREES) + 0.5) * CELL_DEGREES
+        return cLat to cLon
+    }
+
+    fun isPeerBubbled(person: Person?, nowMs: Long = System.currentTimeMillis()): Boolean =
+        person != null && person.id != "self" && person.isBubbleActive(nowMs)
+
+    fun maskPin(pin: Pin, person: Person, nowMs: Long = System.currentTimeMillis()): Pin {
+        if (!isPeerBubbled(person, nowMs)) return pin
+        val (cLat, cLon) = cellCenter(pin.lat, pin.lon)
+        return pin.copy(
+            lat = cLat,
+            lon = cLon,
+            accuracy = BUBBLE_RADIUS_METERS,
+            speed = null,
+            heading = null,
+            travel = null,
+        )
+    }
 }
 
 /** Keeps accuracy circles clean, smooth, and visually proper (exact ±m figure is always shown on the card). */

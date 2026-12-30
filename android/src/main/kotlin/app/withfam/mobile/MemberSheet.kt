@@ -82,6 +82,8 @@ fun MemberDetailOverlay(
     val dark = WithFamTheme.isDark
     val colors = MaterialTheme.colorScheme
     val isSelf = person.id == "self"
+    val isPeerBubbled = BubblePrivacy.isPeerBubbled(person)
+    val isSelfBubbled = isSelf && m.family?.isMyBubbleActive() == true
 
     val wfColors = WithFamTheme.colors
     val sheetBg = colors.surface
@@ -107,16 +109,17 @@ fun MemberDetailOverlay(
     var elocPin by remember(person.id, streetX, streetY) { mutableStateOf<String?>(null) }
     var routeStops by remember(person.id) { mutableStateOf<List<RoutePoiItem>>(emptyList()) }
 
-    val matchedPlace = remember(m.places, pin.lat, pin.lon) {
-        m.matchPlace(pin.lat, pin.lon)
+    val matchedPlace = remember(m.places, pin.lat, pin.lon, isPeerBubbled) {
+        if (isPeerBubbled) null else m.matchPlace(pin.lat, pin.lon)
     }
     val memberUidForRoute = if (isSelf) m.currentUid else person.id
     var manualDestId by remember(person.id) { mutableStateOf<String?>(null) }
     var routePickerOpen by remember(person.id) { mutableStateOf(false) }
-    val otherPlaces = remember(m.places, matchedPlace) {
-        m.places.filter { it.id != matchedPlace?.id }
+    val otherPlaces = remember(m.places, matchedPlace, isPeerBubbled) {
+        if (isPeerBubbled) emptyList() else m.places.filter { it.id != matchedPlace?.id }
     }
-    val targetDestPlace = remember(m.places, m.lateArrivalAlerts, matchedPlace, memberUidForRoute, manualDestId, pin.lat, pin.lon) {
+    val targetDestPlace = remember(m.places, m.lateArrivalAlerts, matchedPlace, memberUidForRoute, manualDestId, pin.lat, pin.lon, isPeerBubbled) {
+        if (isPeerBubbled) return@remember null
         val manual = manualDestId?.let { id -> m.places.firstOrNull { it.id == id && it.id != matchedPlace?.id } }
         val latePlaceId = m.lateArrivalAlerts.firstOrNull { it.pattern.subject == memberUidForRoute }?.pattern?.placeId
         val fromLate = latePlaceId?.let { id -> m.places.firstOrNull { it.id == id && it.id != matchedPlace?.id } }
@@ -130,9 +133,9 @@ fun MemberDetailOverlay(
             ArrivalEngine.haversineMeters(pin.lat, pin.lon, it.lat, it.lon) > maxOf(it.radiusMeters + 150.0, 250.0)
         }
     }
-    LaunchedEffect(person.id, fresh, manualDestId, targetDestPlace?.id, (pin.lat * 400).roundToInt(), (pin.lon * 400).roundToInt()) {
+    LaunchedEffect(person.id, fresh, manualDestId, targetDestPlace?.id, isPeerBubbled, (pin.lat * 400).roundToInt(), (pin.lon * 400).roundToInt()) {
         val dest = targetDestPlace
-        if (dest == null || !fresh || (saver && manualDestId == null)) {
+        if (isPeerBubbled || dest == null || !fresh || (saver && manualDestId == null)) {
             routeEstimate = null
             onRouteEstimate(null)
             return@LaunchedEffect
@@ -144,12 +147,18 @@ fun MemberDetailOverlay(
     DisposableEffect(person.id) {
         onDispose { onRouteEstimate(null) }
     }
-    val arrivedAt = remember(m.events, matchedPlace, person.id, pin.lat, pin.lon, pin.time, pin.speed) {
-        m.staySince(person.id, pin, matchedPlace)
+    val arrivedAt = remember(m.events, matchedPlace, person.id, pin.lat, pin.lon, pin.time, pin.speed, isPeerBubbled) {
+        if (isPeerBubbled) null else m.staySince(person.id, pin, matchedPlace)
     }
     val canRemoveMatched = matchedPlace != null && m.currentUid != null && matchedPlace.createdBy == m.currentUid
 
-    LaunchedEffect(person.id, streetX, streetY) {
+    LaunchedEffect(person.id, streetX, streetY, isPeerBubbled) {
+        if (isPeerBubbled) {
+            elocPin = null
+            fullAddress = null
+            addressLoaded = true
+            return@LaunchedEffect
+        }
         val rev = mapplsReverseGeocode(pin.lat, pin.lon)
         elocPin = rev?.mapplsPin
         val mapplsAddr = rev?.formattedAddress?.takeIf { addr -> addr.count { it == ',' } >= 3 }
@@ -435,7 +444,43 @@ fun MemberDetailOverlay(
                             }
                         }
 
+                        if (isPeerBubbled || isSelfBubbled) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Coral.copy(alpha = if (WithFamTheme.isDark) 0.22f else 0.12f),
+                                border = BorderStroke(1.dp, Coral.copy(alpha = 0.45f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Iconsax.Outline.ShieldTick, null, Modifier.size(16.dp), tint = Coral)
+                                    Text(
+                                        if (isSelfBubbled) "Bubble on · Others see ~1 km" else "Bubble · ~1 km",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Coral,
+                                    )
+                                }
+                            }
+                        }
+
                         // Keep the place and time visible even when the address is long.
+                        if (isPeerBubbled) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "Approximate area (~1 km)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontSize = 17.sp,
+                                )
+                                Text(
+                                    "${person.name} has Bubble turned on. Exact street, speed, and heading are hidden. SOS always overrides Bubble.",
+                                    fontSize = 13.sp,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                        } else {
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
@@ -534,9 +579,10 @@ fun MemberDetailOverlay(
                                 TrafficBadgePill(traffic)
                             }
                         }
+                        }
 
                         // Action Card 1: Shared circle Saved Place (Firestore, PRD FR-15)
-                        if (matchedPlace == null || canRemoveMatched) DetailRowCard(
+                        if (!isPeerBubbled && (matchedPlace == null || canRemoveMatched)) DetailRowCard(
                             iconKind = "place",
                             title = if (matchedPlace != null) "Manage ${matchedPlace.label}" else "Save this place",
                             subtitle = if (matchedPlace != null) {
@@ -550,7 +596,7 @@ fun MemberDetailOverlay(
                             onClick = { showSavePlace = !showSavePlace },
                         )
 
-                        if (showSavePlace) {
+                        if (showSavePlace && !isPeerBubbled) {
                             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = cardBg, border = BorderStroke(1.dp, border)) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (matchedPlace != null && canRemoveMatched) {
@@ -766,8 +812,9 @@ fun MemberDetailOverlay(
                         )
                     }
 
-                    // Pinned horizontal quick-action bar for other family members (Directions · Call · Message)
-                    if (!isSelf) {
+                    // Pinned horizontal quick-action bar for other family members (Directions · Call · WhatsApp)
+                    val peerPhone = person.phone?.let(::profilePhone)
+                    if (!isSelf && (!isPeerBubbled || peerPhone != null)) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             color = cardBg,
@@ -782,7 +829,7 @@ fun MemberDetailOverlay(
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                ActionPill(
+                                if (!isPeerBubbled) ActionPill(
                                     label = "Directions",
                                     icon = "directions",
                                     tint = accent,
@@ -800,7 +847,7 @@ fun MemberDetailOverlay(
                                     runCatching { context.startActivity(mapsIntent) }
                                         .onFailure { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) } }
                                 }
-                                person.phone?.let(::profilePhone)?.let { number ->
+                                peerPhone?.let { number ->
                                     ActionPill(label = "Call", icon = "call", tint = colors.onSurface, border = border, bg = sheetBg) {
                                         runCatching { context.startActivity(Intent(Intent.ACTION_DIAL,Uri.fromParts("tel",number,null))) }
                                     }
@@ -902,7 +949,7 @@ private fun ActionPill(
 }
 
 @Composable
-private fun SmallCanvasIcon(kind: String, tint: Color) {
+internal fun SmallCanvasIcon(kind: String, tint: Color) {
     if (kind == "directions") {
         Icon(
             painter = painterResource(R.drawable.ic_solar_directions),

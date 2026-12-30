@@ -368,16 +368,18 @@ fun MemberRow(
     onClick: () -> Unit,
 ) {
     val context = LocalContext.current
-    val address = locality(pin)
+    val bubbled = BubblePrivacy.isPeerBubbled(person)
+    val address = if (bubbled) null else locality(pin)
     val fresh = age in 0..120
     val statusLine = when {
+        bubbled -> "Bubble · ~1 km · ${formatLastUpdated(age, verbose = false)}"
         arrivedAt != null -> {
             val since = formatSinceTime(arrivedAt)
             if (fresh) since else formatLastUpdated(age, verbose = false)
         }
         else -> formatLastUpdated(age, verbose = false)
     }
-    val detail = if (!fresh && pin.battery in 0..14 && pin.charging == false)
+    val detail = if (bubbled) "" else if (!fresh && pin.battery in 0..14 && pin.charging == false)
         "Low battery. Updates may be paused." else pin.sheetMovement(age, matchedPlace).orEmpty()
     val colors = MaterialTheme.colorScheme
     val rowBg = if (selected) colors.primaryContainer else WithFamTheme.colors.sheetSurface
@@ -416,19 +418,19 @@ fun MemberRow(
                     )
                 }
                 if (detail.isNotEmpty() && detail != "Stopped") Text(detail,style=MaterialTheme.typography.labelMedium)
-                val traffic = remember(pin.lat, pin.lon, pin.speed, pin.travel, age, matchedPlace) {
-                    assessTraffic(pin, age, matchedPlace != null)
+                val traffic = remember(pin.lat, pin.lon, pin.speed, pin.travel, age, matchedPlace, bubbled) {
+                    if (bubbled) null else assessTraffic(pin, age, matchedPlace != null)
                 }
                 if (traffic != null) {
                     TrafficBadgePill(traffic, modifier = Modifier.padding(top = 1.dp))
                 }
-                val primaryLine = matchedPlace?.let { "At ${it.label}" } ?: address
+                val primaryLine = if (bubbled) "Approximate area (~1 km)" else matchedPlace?.let { "At ${it.label}" } ?: address
                 if (primaryLine != null) {
                     Text(
                         primaryLine,
                         style = MaterialTheme.typography.bodyMedium,
                         fontSize = 14.sp,
-                        fontWeight = if (matchedPlace != null) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = if (!bubbled && matchedPlace != null) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -439,7 +441,22 @@ fun MemberRow(
                     fontSize = 12.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
                 )
             }
-            if (matchedPlace != null) {
+            if (bubbled) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFFFF596A).copy(alpha = if (isDark) 0.22f else 0.12f),
+                    border = BorderStroke(1.dp, Color(0xFFFF596A).copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Iconsax.Outline.ShieldTick, null, Modifier.size(14.dp), tint = Color(0xFFFF596A))
+                        Text("Bubble", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFF596A))
+                    }
+                }
+            } else if (matchedPlace != null) {
                 androidx.compose.foundation.Image(
                     androidx.compose.ui.res.painterResource(placeArt(matchedPlace.label)),
                     contentDescription = matchedPlace.label,

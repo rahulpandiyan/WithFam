@@ -12,10 +12,36 @@ import java.time.Instant
 import java.util.*
 import java.util.concurrent.*
 
-data class Person(val id: String, val name: String, val sharesLocation: Boolean = false, val photo: Blob? = null, val phone: String? = null)
+data class Person(
+    val id: String,
+    val name: String,
+    val sharesLocation: Boolean = false,
+    val photo: Blob? = null,
+    val phone: String? = null,
+    val bubbleAllowed: Boolean = true,
+    val bubbleUntil: Instant? = null,
+) {
+    fun isBubbleActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+        bubbleAllowed && bubbleUntil != null && bubbleUntil.toEpochMilli() > nowMs
+}
 data class Permission(val id: UUID, val viewer: String, val until: Instant?, val from: Instant, val battery: Boolean = false)
-data class Family(val id: String?, val name: String?, val people: List<Person>, val grants: List<Permission>, val photo: Blob? = null, val myPhone: String? = null) {
+data class Family(
+    val id: String?,
+    val name: String?,
+    val people: List<Person>,
+    val grants: List<Permission>,
+    val photo: Blob? = null,
+    val myPhone: String? = null,
+    val ownerUid: String? = null,
+    val bubbleEnabled: Boolean = true,
+    val myBubbleAllowed: Boolean = true,
+    val myBubbleUntil: Instant? = null,
+) {
     val audience get() = grants.map { it.id }.toSet()
+    fun isAdmin(uid: String?): Boolean = uid != null && ownerUid == uid
+    fun canSelfBubble(): Boolean = bubbleEnabled && myBubbleAllowed
+    fun isMyBubbleActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+        canSelfBubble() && myBubbleUntil != null && myBubbleUntil.toEpochMilli() > nowMs
 }
 data class Pin(val subject: String, val lat: Double, val lon: Double, val accuracy: Double, val time: Instant,
     val speed: Double? = null, val heading: Double? = null, val battery: Int? = null, val travel: Travel? = null, val charging: Boolean? = null)
@@ -92,6 +118,7 @@ class CheckInApi {
     fun family(): Family {
         val cid = profile.read().getString("circle") ?: return Family(null,null,emptyList(),emptyList())
         val root = circle(cid)
+        val circleDoc = root.read()
         val members = root.collection("members").get(Source.SERVER).resultOrThrow().documents
         val peers = members.filter { it.id != uid }
         val grants = mutableListOf<Permission>()
@@ -101,9 +128,84 @@ class CheckInApi {
                 grants.add(grant)
                 outgoing[grant.id] = peer.id
             }
-            Person(peer.id,peer.getString("name").orEmpty(),shareRef(peer.id,uid).read().permission(uid) != null,peer.getBlob("photo"),peer.getString("phone")?.takeIf { it.isNotBlank() })
+            Person(
+                id = peer.id,
+                name = peer.getString("name").orEmpty(),
+                sharesLocation = shareRef(peer.id,uid).read().permission(uid) != null,
+                photo = peer.getBlob("photo"),
+                phone = peer.getString("phone")?.takeIf { it.isNotBlank() },
+                bubbleAllowed = peer.getBoolean("bubbleAllowed") ?: true,
+                bubbleUntil = peer.getDate("bubbleUntil")?.toInstant(),
+            )
         }
-        return Family(cid,root.read().getString("name"),people,grants,members.find { it.id == uid }?.getBlob("photo"),members.find { it.id == uid }?.getString("phone"))
+        val selfDoc = members.find { it.id == uid }
+        return Family(
+            id = cid,
+            name = circleDoc.getString("name"),
+            people = people,
+            grants = grants,
+            photo = selfDoc?.getBlob("photo"),
+            myPhone = selfDoc?.getString("phone"),
+            ownerUid = circleDoc.getString("owner"),
+            bubbleEnabled = circleDoc.getBoolean("bubbleEnabled") ?: true,
+            myBubbleAllowed = selfDoc?.getBoolean("bubbleAllowed") ?: true,
+            myBubbleUntil = selfDoc?.getDate("bubbleUntil")?.toInstant(),
+        )
+    }
+
+    fun circleMeta(cid: String) = callbackFlow<DocumentSnapshot> {
+        val listener = circle(cid).addSnapshotListener(MetadataChanges.INCLUDE) { snap, failure ->
+            if (failure != null) close(failure)
+            else if (snap != null && snap.exists() && !snap.metadata.hasPendingWrites()) trySend(snap)
+        }
+        awaitClose { listener.remove() }
+    }.retryWhen { _, _ -> delay(15000); true }
+
+    fun renameCircle(cid: String, newName: String) {
+        val clean = newName.trim().take(48)
+        require(clean.isNotEmpty())
+        circle(cid).update("name", clean).resultOrThrow()
+    }
+
+    fun setCircleBubbleEnabled(cid: String, enabled: Boolean) {
+        circle(cid).update("bubbleEnabled", enabled).resultOrThrow()
+    }
+
+    fun setMemberBubbleAllowed(cid: String, memberUid: String, allowed: Boolean) {
+        circle(cid).collection("members").document(memberUid)
+            .update("bubbleAllowed", allowed).resultOrThrow()
+    }
+
+    fun setMyBubble(cid: String, until: Instant?) {
+        val ref = circle(cid).collection("members").document(uid)
+        if (until == null) {
+            ref.update("bubbleUntil", FieldValue.delete()).resultOrThrow()
+        } else {
+            ref.update("bubbleUntil", Date.from(until)).resultOrThrow()
+        }
+    }
+
+    fun transferAdmin(cid: String, newOwnerUid: String) {
+        circle(cid).update("owner", newOwnerUid).resultOrThrow()
+    }
+
+    fun removeMember(cid: String, memberUid: String) {
+        val batch = db.batch()
+        batch.delete(circle(cid).collection("members").document(memberUid))
+        batch.delete(db.document("wfUsers/$memberUid"))
+        batch.commit().resultOrThrow()
+    }
+
+    fun leaveCircle(cid: String, dissolveIfSolo: Boolean) {
+        // Best-effort revoke outgoing shares first while still authorized under `same(owner, viewer)`.
+        runCatching { pause() }
+        val batch = db.batch()
+        batch.delete(circle(cid).collection("members").document(uid))
+        if (dissolveIfSolo) {
+            batch.delete(circle(cid))
+        }
+        batch.delete(profile)
+        batch.commit().resultOrThrow()
     }
 
     fun photo(cid: String, bytes: ByteArray?) {
