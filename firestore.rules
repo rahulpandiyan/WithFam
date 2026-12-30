@@ -55,7 +55,7 @@ service cloud.firestore {
       && request.resource.data.createdByName is string
       && request.resource.data.createdByName.size() >= 1 && request.resource.data.createdByName.size() <= 32
       && request.resource.data.label is string
-      && request.resource.data.label.size() >= 1 && request.resource.data.label.size() <= 32
+      && request.resource.data.label.trim().size() >= 1
       && request.resource.data.lat is number && request.resource.data.lat >= -90 && request.resource.data.lat <= 90
       && request.resource.data.lon is number && request.resource.data.lon >= -180 && request.resource.data.lon <= 180
       && request.resource.data.radius is number && request.resource.data.radius >= 50 && request.resource.data.radius <= 500
@@ -63,7 +63,7 @@ service cloud.firestore {
     allow update: if member(cid) && resource.data.createdBy == uid()
       && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['label','radius'])
       && request.resource.data.label is string
-      && request.resource.data.label.size() >= 1 && request.resource.data.label.size() <= 32
+      && request.resource.data.label.trim().size() >= 1
       && request.resource.data.radius is number && request.resource.data.radius >= 50 && request.resource.data.radius <= 500;
     allow delete: if member(cid) && resource.data.createdBy == uid();
    }

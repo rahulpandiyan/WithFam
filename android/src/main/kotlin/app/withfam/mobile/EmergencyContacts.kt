@@ -171,7 +171,7 @@ fun EmergencyContacts(circle:List<Person>) {
                     FamField(
                         phone,
                         { phone = it.take(26) },
-                        label = { Text("Phone / WhatsApp number") },
+                        label = { Text("Phone number") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         singleLine = true,
                         isError = duplicate || (phone != old.phone && phone.length > 5 && valid == null),
@@ -207,8 +207,13 @@ fun EmergencyContacts(circle:List<Person>) {
         )
     }
 
+    if(circle.isNotEmpty()) {
+        Text("SOS recipients",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+        Text("These circle members receive SOS alerts in WithFam.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+        circle.forEach { ContactLine(it) }
+    }
     Text("Saved on this phone",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-    Text("Save up to five people for calls or WhatsApp. Saving a number doesn’t send SOS alerts or share your location.",
+    Text("Call or message up to five contacts yourself. They won’t receive automatic SOS alerts unless they join your circle.",
         style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
     if(contacts.size<5) {
         Button(onClick=::pickFromContacts,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),
@@ -234,15 +239,11 @@ fun EmergencyContacts(circle:List<Person>) {
             HorizontalDivider(color=colors.outlineVariant)
         }
     }
-    if(circle.isNotEmpty()) {
-        Text("Your circle",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-        Text("WithFam sends SOS alerts to these members over the internet.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
-        circle.forEach { ContactLine(it) }
-    }
+
 }
 
 @Composable
-private fun ContactLine(person:Person) {
+internal fun ContactLine(person:Person) {
     val context=LocalContext.current
     val colors=MaterialTheme.colorScheme
     val phone=person.phone?.let(::internationalNumber)

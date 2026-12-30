@@ -1,5 +1,6 @@
 package app.withfam.mobile
 
+import androidx.compose.ui.semantics.*
 import io.github.rabehx.iconsax.Iconsax
 import io.github.rabehx.iconsax.outline.*
 import io.github.rabehx.iconsax.filled.*
@@ -35,24 +36,20 @@ internal fun Signature(modifier: Modifier = Modifier, light: Boolean = false) {
     Image(painterResource(if (light) R.drawable.withfam_dark else R.drawable.withfam), "WithFam", modifier)
 }
 
-// A winding road connects the wordmark and the section illustration.
 @Composable
-internal fun PageIntro(title: String, caption: String, icon: Int) {
-    val dark = WithFamTheme.isDark
-    val surface = MaterialTheme.colorScheme.surface
-    Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(
-        WithFamTheme.colors.heroStart, surface)))) {
-        Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start=20.dp,end=20.dp,top=14.dp,bottom=6.dp)) {
-            Signature(Modifier.width(124.dp),dark)
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                    Text(title,style=MaterialTheme.typography.headlineMedium)
-                    Text(caption,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Image(painterResource(icon),null,Modifier.size(64.dp))
-            }
+internal fun PageIntro(title: String, caption: String, icon: Int, openSettings: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 14.dp, top = 16.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Image(painterResource(icon), null, Modifier.size(48.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+            if (caption.isNotBlank()) Text(caption, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        SettingsButton(openSettings)
     }
 }
 
@@ -62,7 +59,7 @@ internal fun placeArt(label: String): Int {
         k in setOf("home", "house", "flat", "apartment") || k.contains("home") || k.contains("house") -> R.drawable.place_3d_home
         k in setOf("office", "work", "company", "hq") || k.contains("office") || k.contains("work") -> R.drawable.place_3d_office
         k in setOf("college", "school", "university", "campus", "tuition") ||
-            k.contains("college") || k.contains("school") || k.contains("univ") -> R.drawable.place_3d_college
+            k.contains("college") || k.contains("school") || k.contains("univ") || k.contains("institute") || k.contains("inst.") -> R.drawable.place_3d_college
         k in setOf("gym", "fitness", "workout", "yoga", "studio") ||
             k.contains("gym") || k.contains("fitness") || k.contains("workout") -> R.drawable.place_3d_gym
         k in setOf("hospital", "clinic", "doctor", "pharmacy", "medical") ||
@@ -86,9 +83,7 @@ internal fun CircleTabs(labels: List<String>, selected: Int, select: (Int) -> Un
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    val trackFill = if (dark) Color(0x26FFFFFF) else Color(0x12150B14)
-    val thumbFill = if (dark) Color(0x3DFFFFFF) else Color.White
-    val thumbBorder = if (dark) Color(0x40FFFFFF) else Color(0x1A150B14)
+    val trackFill = colors.surfaceVariant
 
     val thumbIndex = remember { androidx.compose.animation.core.Animatable(selected.toFloat()) }
     var dragging by remember { mutableStateOf(false) }
@@ -111,10 +106,9 @@ internal fun CircleTabs(labels: List<String>, selected: Int, select: (Int) -> Un
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .height(46.dp)
-            .background(trackFill, CircleShape)
-            .border(0.7.dp, if (dark) Color(0x26FFFFFF) else Color(0x18150B14), CircleShape)
-            .padding(3.5.dp)
+            .height(52.dp)
+            .background(trackFill, MaterialTheme.shapes.medium)
+            .padding(4.dp)
             .pointerInput(labels.size) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -169,31 +163,12 @@ internal fun CircleTabs(labels: List<String>, selected: Int, select: (Int) -> Un
             },
     ) {
         val segWidth = maxWidth / labels.size
-        // Same crisp 3D white clay pill at rest AND while swiping (no color flash, no zoom).
-        val thumbBrush = Brush.verticalGradient(
-            if (dark) listOf(Color(0x47FFFFFF), Color(0x32FFFFFF))
-            else listOf(Color.White, Color(0xFFF6F1F4))
-        )
-        Box(
-            modifier = Modifier
-                .offset(x = segWidth * thumbIndex.value)
-                .width(segWidth)
-                .fillMaxHeight()
-                .graphicsLayer {
-                    shadowElevation = if (dark) 0f else 3.dp.toPx()
-                    shape = CircleShape
-                    clip = false
-                }
-                .background(thumbBrush, CircleShape)
-                .border(
-                    width = 0.7.dp,
-                    brush = Brush.verticalGradient(
-                        if (dark) listOf(Color(0x66FFFFFF), Color(0x18FFFFFF))
-                        else listOf(Color.White, Color(0x1E150B14))
-                    ),
-                    shape = CircleShape,
-                ),
-        )
+        Surface(
+            modifier = Modifier.offset(x = segWidth * thumbIndex.value).width(segWidth).fillMaxHeight(),
+            shape = RoundedCornerShape(12.dp),
+            color = if (dark) colors.surfaceContainerHighest else Color.White,
+            shadowElevation = 1.dp,
+        ) {}
 
         Row(Modifier.fillMaxSize()) {
             labels.forEachIndexed { i, label ->
@@ -202,14 +177,19 @@ internal fun CircleTabs(labels: List<String>, selected: Int, select: (Int) -> Un
                 Box(
                     Modifier
                         .weight(1f)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .semantics {
+                            role = Role.Tab
+                            this.selected = i == latestSelected
+                            onClick { latestSelect(i); true }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         label,
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                         ),
                         color = tint,
                         maxLines = 1,
@@ -225,9 +205,9 @@ internal fun CircleTabs(labels: List<String>, selected: Int, select: (Int) -> Un
 internal fun ModernCard(
     modifier: Modifier = Modifier,
     containerColor: Color = WithFamTheme.colors.cardSurface,
-    border: BorderStroke? = BorderStroke(1.dp, WithFamTheme.colors.glassBorder),
+    border: BorderStroke? = null,
     contentPadding: PaddingValues = PaddingValues(18.dp),
-    shadowElevation: androidx.compose.ui.unit.Dp = 1.dp,
+    shadowElevation: androidx.compose.ui.unit.Dp = 0.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -262,7 +242,14 @@ internal fun ModernCard(
  * "learning" badges, visit counts, or routine tables when everyone is on time).
  */
 @Composable
-internal fun LateArrivalsCard(alerts: List<LateArrivalAlert>, members: List<Person> = emptyList()) {
+internal fun LateArrivalsCard(
+    alerts: List<LateArrivalAlert>,
+    members: List<Person> = emptyList(),
+    pins: List<Pin> = emptyList(),
+    places: List<CirclePlace> = emptyList(),
+    nowMs: Long = System.currentTimeMillis(),
+    onViewMember: ((String) -> Unit)? = null,
+) {
     if (alerts.isEmpty()) return
     val context = androidx.compose.ui.platform.LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -283,32 +270,77 @@ internal fun LateArrivalsCard(alerts: List<LateArrivalAlert>, members: List<Pers
         alerts.forEachIndexed { idx, alert ->
             if (idx > 0) HorizontalDivider(color = wfColors.glassBorder)
             val phone = members.firstOrNull { it.id == alert.pattern.subject }?.phone?.takeIf { it.isNotBlank() }
+            val memberPin = pins.firstOrNull { it.subject == alert.pattern.subject }
+            val ageSec = memberPin?.let { ((nowMs - it.time.toEpochMilli()) / 1000L).coerceAtLeast(0L) }
+            val matchedPlace = memberPin?.let { matchCirclePlace(places, it.lat, it.lon) }
+            val traffic = if (memberPin != null && ageSec != null) {
+                assessTraffic(memberPin, ageSec, matchedPlace != null)
+            } else null
+
             Column(
                 Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(alert.title, style = MaterialTheme.typography.titleSmall)
                     Text(alert.body, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    if (traffic != null) {
+                        TrafficBadgePill(traffic, modifier = Modifier.padding(top = 2.dp))
+                    } else if (matchedPlace != null) {
+                        Text(
+                            "Currently at ${matchedPlace.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    } else if (ageSec != null && ageSec > 180L) {
+                        Text(
+                            formatLastUpdated(ageSec, verbose = false),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
                 }
-                Surface(
-                    onClick = {
-                        val intent = if (phone != null) {
-                            android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", phone, null))
-                        } else {
-                            android.content.Intent(android.content.Intent.ACTION_DIAL)
-                        }
-                        runCatching { context.startActivity(intent) }
-                    },
-                    shape = CircleShape,
-                    color = Coral,
-                    contentColor = Ink,
-                    shadowElevation = 3.dp,
-                    modifier = Modifier.size(52.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Iconsax.Outline.Call, "Call ${alert.pattern.subjectName}", Modifier.size(24.dp), tint = Ink)
+                    if (memberPin != null) {
+                        OutlinedButton(
+                            onClick = {
+                                if (onViewMember != null) onViewMember(alert.pattern.subject)
+                                else openLiveTrafficInGoogleMaps(context, memberPin.lat, memberPin.lon)
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Icon(Iconsax.Outline.Routing, null, Modifier.size(18.dp), tint = colors.onSurface)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (onViewMember != null) "View route" else "Traffic",
+                                color = colors.onSurface,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = {
+                            val intent = if (phone != null) {
+                                android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", phone, null))
+                            } else {
+                                android.content.Intent(android.content.Intent.ACTION_DIAL)
+                            }
+                            runCatching { context.startActivity(intent) }
+                        },
+                        shape = CircleShape,
+                        color = Coral,
+                        contentColor = Ink,
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Iconsax.Outline.Call, "Call ${alert.pattern.subjectName}", Modifier.size(22.dp), tint = Ink)
+                        }
                     }
                 }
             }
@@ -359,6 +391,25 @@ internal fun FamilyNearby(state: FamilyMapState, onPlaces: () -> Unit, onMember:
             val pin=state.pins.find { it.subject==member.id }
             Triple(member,pin,nearbyDistance(pin,now,target))
         }.sortedBy { it.third ?: Double.MAX_VALUE }
+        // Live Mappls Distance Matrix ETA API Traffic — fetches driving ETA for every member in 1 call.
+        var matrixEtas by remember(target.id) { mutableStateOf<Map<String, MatrixEtaResult>>(emptyMap()) }
+        val matrixKey = rows.mapNotNull { (member, pin, meters) ->
+            if (pin != null && meters != null && meters > target.radiusMeters) {
+                "${member.id}:${(pin.lat * 400).toInt()},${(pin.lon * 400).toInt()}"
+            } else null
+        }.joinToString("|")
+        LaunchedEffect(target.id, matrixKey) {
+            val origins = rows.mapNotNull { (member, pin, meters) ->
+                if (pin != null && meters != null && meters > target.radiusMeters) {
+                    member.id to (pin.lat to pin.lon)
+                } else null
+            }
+            if (origins.isEmpty()) {
+                matrixEtas = emptyMap()
+                return@LaunchedEffect
+            }
+            matrixEtas = mapplsDistanceMatrixEta(origins, target.lat, target.lon)
+        }
         val choice = meetingChoice(state.places,rows.mapNotNull { it.second },now)
         if (choice!=null) {
             val km = java.lang.String.format(java.util.Locale.getDefault(),"%.1f",choice.farthest/1000)
@@ -373,7 +424,12 @@ internal fun FamilyNearby(state: FamilyMapState, onPlaces: () -> Unit, onMember:
                 }
             }
         }
-        Text("Straight-line distance to ${target.label}",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+        Text(
+            if (matrixEtas.isNotEmpty()) "Live driving ETA to ${target.label}"
+            else "Straight-line distance to ${target.label}",
+            style=MaterialTheme.typography.bodySmall,
+            color=colors.onSurfaceVariant,
+        )
         rows.forEachIndexed { index,(member,pin,meters) ->
             if (meters==null && (index==0 || rows[index-1].third!=null)) {
                 HorizontalDivider(color=colors.outlineVariant)
@@ -381,6 +437,7 @@ internal fun FamilyNearby(state: FamilyMapState, onPlaces: () -> Unit, onMember:
             }
             val here = meters!=null && meters<=target.radiusMeters
             val age=pin?.let { (now-it.time.toEpochMilli())/1000L } ?: 0L
+            val eta = matrixEtas[member.id]
             val status = when {
                 pin==null && member.id!="self" && !member.sharesLocation -> "Not sharing with you"
                 pin==null -> "Waiting for location"
@@ -397,11 +454,20 @@ internal fun FamilyNearby(state: FamilyMapState, onPlaces: () -> Unit, onMember:
                     Text(member.name,style=MaterialTheme.typography.titleMedium)
                     Text(status,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                 }
-                if(meters!=null) Text(when {
-                    here -> "Here"
-                    meters<1000 -> "${meters.toInt()} m"
-                    else -> java.lang.String.format(java.util.Locale.getDefault(),"%.1f km",meters/1000)
-                },style=MaterialTheme.typography.titleMedium,color=if(here) WithFamTheme.colors.statusLive else colors.onSurface)
+                Column(horizontalAlignment = Alignment.End) {
+                    if (here) {
+                        Text("Here", style = MaterialTheme.typography.titleMedium, color = WithFamTheme.colors.statusLive)
+                    } else if (eta != null) {
+                        val etaMin = kotlin.math.max(1, kotlin.math.round(eta.durationSec / 60.0).toInt())
+                        Text("$etaMin min", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                        Text(formatRouteDistance(eta.distanceMeters), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                    } else if (meters != null) {
+                        Text(when {
+                            meters < 1000 -> "${meters.toInt()} m"
+                            else -> java.lang.String.format(java.util.Locale.getDefault(), "%.1f km", meters / 1000)
+                        }, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                    }
+                }
             }
         }
     }

@@ -189,7 +189,7 @@ class CheckInApi {
     fun addPlace(cid: String, label: String, lat: Double, lon: Double, radiusMeters: Double = 100.0): CirclePlace {
         val me = uid
         val myName = auth.currentUser?.displayName.orEmpty().trim().take(32).ifBlank { "Family member" }
-        val cleanLabel = label.trim().take(32)
+        val cleanLabel = label.trim()
         val clampedRadius = radiusMeters.coerceIn(50.0, 500.0)
         val ref = circle(cid).collection("places").document()
         ref.set(
@@ -250,7 +250,7 @@ class CheckInApi {
                 "subjectName" to myName,
                 "type" to event.type.name,
                 "placeId" to event.placeId.take(80),
-                "placeLabel" to event.placeLabel.take(32),
+                "placeLabel" to event.placeLabel.take(96),
                 "observedAt" to Date(event.observedEpochMillis),
                 "created" to FieldValue.serverTimestamp(),
                 "dispatched" to false,
@@ -291,7 +291,7 @@ class CheckInApi {
     fun events(cid: String) = callbackFlow<List<CircleEvent>> {
         val listener = circle(cid).collection("events")
             .orderBy("observedAt", Query.Direction.DESCENDING)
-            .limit(25)
+            .limit(100)
             .addSnapshotListener(MetadataChanges.INCLUDE) { snap, failure ->
                 if (failure != null) {
                     if (failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) close()

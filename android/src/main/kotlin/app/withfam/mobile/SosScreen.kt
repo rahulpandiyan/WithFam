@@ -68,7 +68,12 @@ private const val SOS_COUNTDOWN_SECONDS = 7
  *
  * Flow:
  * 1. READY — Overlapping avatar stack (circle members + trusted contacts + "+" circle)
- *    with "Tap to add trusted contacts", concise 1-line instructions, and centered HOLD circle.
+ *    with when {
+                            practiceMode -> "Practice only · No alerts"
+                            circlePeople.isEmpty() -> "No circle members to alert"
+                            circlePeople.size == 1 -> "SOS alerts ${circlePeople.first().name}"
+                            else -> "SOS alerts ${circlePeople.size} circle members"
+                        }, concise 1-line instructions, and centered HOLD circle.
  * 2. HOLDING — Silent arming (~0.5 s progress arc + haptic tick). Zero sound plays on this
  *    phone. Accidental quick taps or cancelled gestures safely return to READY.
  * 3. COUNTDOWN — Completely silent 7 → 1 ring with subtle haptic ticks and full-width
@@ -156,7 +161,7 @@ fun SosScreen(
         return buildString {
             append("SOS from $who — I need help right now. Please call me immediately.")
             if (!placeLabel.isNullOrBlank()) append(" Near: $placeLabel.")
-            if (mapsLink != null && fix != null) {
+            if (mapsLink != null) {
                 val stamp = java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm z")
                     .withZone(java.time.ZoneId.systemDefault()).format(fix.time)
                 append(" Last known location at $stamp: $mapsLink")
@@ -213,14 +218,14 @@ fun SosScreen(
                     shape = CircleShape,
                     color = wfColors.cardSurface,
                     shadowElevation = 2.dp,
-                    modifier = Modifier.size(46.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Iconsax.Outline.ArrowLeft2, "Back", Modifier.size(22.dp), tint = colors.onSurface)
                     }
                 }
             } else {
-                Spacer(Modifier.size(46.dp))
+                Spacer(Modifier.size(48.dp))
             }
             Text(
                 if (practiceMode) "Practice SOS" else "SOS",
@@ -229,21 +234,15 @@ fun SosScreen(
                 color = onAlertBg,
                 textAlign = TextAlign.Center,
             )
-            Spacer(Modifier.size(46.dp))
+            Spacer(Modifier.size(48.dp))
         }
 
         when (stage) {
             SosStage.READY, SosStage.HOLDING -> {
                 Spacer(Modifier.height(22.dp))
 
-                // Overlapping avatar stack (circle members + trusted contacts + trailing "+")
-                // Tapping anywhere on the stack or caption jumps straight to Trusted Contacts settings.
-                val extraTrusted = trustedContacts.filter { tc ->
-                    circlePeople.none { it.phone?.let(::internationalNumber) == tc.phone }
-                }
-                val visibleCircle = circlePeople.take(4)
-                val visibleTrusted = extraTrusted.take((5 - visibleCircle.size).coerceAtLeast(0))
-
+                // Only circle members receive automatic SOS alerts.
+                val visibleCircle = circlePeople.take(5)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -261,28 +260,12 @@ fun SosScreen(
                             Box(
                                 Modifier
                                     .size(54.dp)
-                                    .zIndex((visibleCircle.size + visibleTrusted.size + 1 - idx).toFloat())
+                                    .zIndex((visibleCircle.size + 1 - idx).toFloat())
                                     .border(3.dp, alertBg, CircleShape)
                                     .clip(CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Avatar(person, wfColors.selfAccent, 50.dp)
-                            }
-                        }
-                        visibleTrusted.forEachIndexed { idx, tc ->
-                            Box(
-                                Modifier
-                                    .size(54.dp)
-                                    .zIndex((visibleTrusted.size + 1 - idx).toFloat())
-                                    .border(3.dp, alertBg, CircleShape)
-                                    .background(Coral, CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    tc.name.trim().take(1).uppercase().ifEmpty { "?" },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = Ink,
-                                )
                             }
                         }
                         // Trailing "+" circle to add more trusted contacts
@@ -299,7 +282,7 @@ fun SosScreen(
                         ) {
                             Icon(
                                 Iconsax.Outline.Add,
-                                contentDescription = "Add trusted contacts",
+                                contentDescription = "Manage emergency contacts",
                                 modifier = Modifier.size(24.dp),
                                 tint = onAlertBg,
                             )
@@ -308,7 +291,12 @@ fun SosScreen(
 
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "Tap to add trusted contacts",
+                        when {
+                            practiceMode -> "Practice only · No alerts"
+                            circlePeople.isEmpty() -> "No circle members to alert"
+                            circlePeople.size == 1 -> "SOS alerts ${circlePeople.first().name}"
+                            else -> "SOS alerts ${circlePeople.size} circle members"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = onAlertSub,
                         textAlign = TextAlign.Center,
@@ -320,9 +308,9 @@ fun SosScreen(
                 // Short, unmistakable emergency guidance right above the HOLD button
                 Text(
                     when {
-                        stage == SosStage.HOLDING && armed -> "Armed · Release to send SOS"
+                        stage == SosStage.HOLDING && armed -> "Release to start the timer"
                         stage == SosStage.HOLDING -> "Keep holding…"
-                        else -> "Hold while you feel unsafe"
+                        else -> "Press and hold SOS"
                     },
                     style = MaterialTheme.typography.titleLarge,
                     color = onAlertBg,
@@ -331,11 +319,11 @@ fun SosScreen(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     when {
-                        practiceMode -> "Practice only. No one will receive an alert."
-                        stage == SosStage.HOLDING && armed -> "Release to start the countdown."
-                        stage == SosStage.HOLDING -> "Completely silent on your phone."
-                        shortTapHint -> "Hold for half a second to arm — no alert was sent."
-                        else -> "Release to start a 7-second countdown. Slide to cancel."
+                        practiceMode -> "Release to try the countdown. Slide to cancel."
+                        stage == SosStage.HOLDING && armed -> "Slide to cancel before the timer ends."
+                        stage == SosStage.HOLDING -> "Wait until the button says RELEASE."
+                        shortTapHint -> "No alert sent. Hold a little longer."
+                        else -> "Release to start a $SOS_COUNTDOWN_SECONDS-second countdown. Slide to cancel."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (shortTapHint && stage == SosStage.READY) Coral else onAlertSub,
@@ -373,7 +361,7 @@ fun SosScreen(
             SosStage.COUNTDOWN -> {
                 Spacer(Modifier.weight(1f))
                 Text(
-                    if (practiceMode) "Practice countdown" else "Sending SOS in $secondsLeft s",
+                    if (practiceMode) "Practice countdown" else "Alerting your circle in…",
                     style = MaterialTheme.typography.headlineSmall,
                     color = Color.White,
                     textAlign = TextAlign.Center,
@@ -406,7 +394,7 @@ fun SosScreen(
                         Modifier.size(92.dp).background(wfColors.statusLive.copy(alpha = 0.16f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Iconsax.Outline.ShieldTick, null, Modifier.size(46.dp), tint = wfColors.statusLive)
+                        Icon(Iconsax.Outline.ShieldTick, null, Modifier.size(48.dp), tint = wfColors.statusLive)
                     }
                     Spacer(Modifier.height(18.dp))
                     Text("Practice complete", style = MaterialTheme.typography.headlineMedium, color = colors.onSurface)
@@ -658,9 +646,9 @@ private fun HoldSosCircle(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     when {
-                        holding && armed -> "to send SOS"
+                        holding && armed -> "to start timer"
                         holding -> "keep holding"
-                        else -> "until safe"
+                        else -> if (practice) "to practice" else "for SOS"
                     },
                     style = MaterialTheme.typography.labelLarge,
                     color = textColor.copy(alpha = 0.88f),

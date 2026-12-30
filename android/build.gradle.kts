@@ -39,8 +39,8 @@ android {
         applicationId = "app.withfam.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.6.12"
+        versionCode = 33
+        versionName = "0.6.21"
         resValue("string", "mapbox_access_token", mapboxAccessToken)
         buildConfigField("String", "MAP_PROVIDER", "\"$mapProvider\"")
     }
@@ -86,6 +86,7 @@ dependencies {
     if (useMappls) {
         implementation(platform("com.mappls.sdk:mappls-bom:2.0.4"))
         implementation("com.mappls.sdk:mappls-android-sdk")
+        implementation("com.mappls.sdk:rest-apis")
     } else {
         implementation("com.mapbox.maps:android-ndk27:11.37.1")
     }

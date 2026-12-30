@@ -66,6 +66,11 @@ import com.mapbox.maps.plugin.gestures.gestures
 import com.mapbox.maps.plugin.logo.logo
 import com.mapbox.maps.plugin.scalebar.scalebar
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import com.mapbox.maps.extension.style.sources.generated.vectorSource
+import com.mapbox.maps.extension.style.layers.properties.generated.Visibility
+
 private const val ACCURACY_SOURCE = "wf-accuracy-src"
 private const val ACCURACY_FILL_LAYER = "wf-accuracy-fill"
 private const val ACCURACY_LINE_LAYER = "wf-accuracy-line"
@@ -73,6 +78,8 @@ private const val HEADING_SOURCE = "wf-heading-src"
 private const val HEADING_LAYER = "wf-heading-layer"
 private const val PIN_SOURCE = "wf-pin-src"
 private const val PIN_LAYER = "wf-pin-layer"
+private const val TRAFFIC_SOURCE = "wf-traffic-src"
+private const val TRAFFIC_LAYER = "wf-traffic-layer"
 
 @Composable
 fun FullScreenFamilyMap(
@@ -83,6 +90,8 @@ fun FullScreenFamilyMap(
     bottomOverlayPadding: Dp,
     controlsBottomPadding: Dp = bottomOverlayPadding,
     showControls: Boolean = true,
+    activeRoute: RouteTrafficEstimate? = null,
+    fitRouteTick: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -98,6 +107,8 @@ fun FullScreenFamilyMap(
     val pins = fixes.map { key(it.subject) { movingPin(it) } }
     val deviceHeading = rememberDeviceHeading()
     var tilt3d by remember { mutableStateOf(false) }
+    val mapPrefs = remember(context) { context.getSharedPreferences("map_display", android.content.Context.MODE_PRIVATE) }
+    var traffic by remember { mutableStateOf(mapPrefs.getBoolean("traffic", false)) }
     var showViewMenu by remember { mutableStateOf(false) }
     var selectedStyleUri by remember(dark) { mutableStateOf(if (dark) Style.DARK else Style.MAPBOX_STREETS) }
     var mapReady by remember { mutableStateOf(false) }
@@ -209,10 +220,21 @@ fun FullScreenFamilyMap(
 
     LaunchedEffect(mapView, selectedStyleUri) {
         mapboxMap.loadStyle(selectedStyleUri) { style ->
-            installOverlayLayers(style, selectedStyleUri == Style.DARK)
+            installOverlayLayers(style, selectedStyleUri == Style.DARK, traffic)
             loadedIcons.clear()
             styleRef = style
             mapReady = true
+        }
+    }
+
+    LaunchedEffect(styleRef, traffic) {
+        val style = styleRef ?: return@LaunchedEffect
+        runCatching {
+            style.setStyleLayerProperty(
+                TRAFFIC_LAYER,
+                "visibility",
+                com.mapbox.bindgen.Value.valueOf(if (traffic) "visible" else "none"),
+            )
         }
     }
 
@@ -272,9 +294,10 @@ fun FullScreenFamilyMap(
                     val battBucket = if (pin.subject == "self") -1 else if (pin.charging == true) 3 else (pin.battery?.let { if (it <= BatteryHealth.LOW_THRESHOLD_PERCENT) 1 else 2 } ?: 0)
                     val activity = pin.travelLabel(((now - pin.time.toEpochMilli()) / 1000L).coerceAtLeast(0))
                     val placeLabel = matchCirclePlace(places, pin.lat, pin.lon)?.label
-                    val pinKey = "wf_pin_3d_${isSelected}_${placeLabel}_${activity}_${pin.subject}_${person.name.hashCode()}_${photoHash}_${stale}_${battBucket}_${dark}"
+                    val hasAnimBadge = !stale && canPlayAnimatedWebp() && travelAnimatedWebpResForBadge(activity) != null
+                    val pinKey = "wf_pin_3d_${isSelected}_${placeLabel}_${activity}_${hasAnimBadge}_${pin.subject}_${person.name.hashCode()}_${photoHash}_${stale}_${battBucket}_${dark}"
                     if (loadedIcons[pinKey] != true) {
-                        style.addImage(pinKey, createAvatarPinBitmap(person, pin.subject == "self", stale, pin.battery, dark, density, bold, regular, activity, placeLabel, pin.charging == true, isSelected, context))
+                        style.addImage(pinKey, createAvatarPinBitmap(person, pin.subject == "self", stale, pin.battery, dark, density, bold, regular, activity, placeLabel, pin.charging == true, isSelected, context, showStaticTravelBadge = !hasAnimBadge))
                         loadedIcons[pinKey] = true
                     }
                     val geom = Point.fromLngLat(pin.lon, pin.lat)
@@ -380,6 +403,48 @@ fun FullScreenFamilyMap(
                 onTap = { id -> select(id) },
             )
         }
+        val animatedPinBadges = remember(mapReady, fixes, members, now, cameraTick, follow, density) {
+            if (!mapReady || !canPlayAnimatedWebp()) return@remember emptyList()
+            val w = mapView.width.toFloat()
+            val h = mapView.height.toFloat()
+            val result = mutableListOf<AnimatedPinBadge>()
+            val groups = groupPinsAtSamePlace(fixes, radiusMeters = 55.0)
+            groups.forEach { group ->
+                val resolved = group.mapNotNull { p -> members.find { it.id == p.subject }?.let { p to it } }
+                val groupContainsFollow = resolved.any { it.first.subject == follow }
+                if (resolved.size >= 2 && !groupContainsFollow) return@forEach
+                resolved.forEach { (pin, _) ->
+                    val age = ((now - pin.time.toEpochMilli()) / 1000L).coerceAtLeast(0)
+                    val stale = now - pin.time.toEpochMilli() > 120000
+                    if (stale) return@forEach
+                    val activity = pin.travelLabel(age) ?: return@forEach
+                    if (activity == Travel.STILL.badge) return@forEach
+                    val animRes = travelAnimatedWebpResForBadge(activity) ?: return@forEach
+                    val staticRes = travelAnimationResForBadge(activity) ?: return@forEach
+                    val pt = runCatching { mapboxMap.pixelForCoordinate(Point.fromLngLat(pin.lon, pin.lat)) }.getOrNull() ?: return@forEach
+                    if (pt.x < -80.0 || pt.x > w + 80.0 || pt.y < -80.0 || pt.y > h + 80.0) return@forEach
+                    result.add(
+                        AnimatedPinBadge(
+                            id = pin.subject,
+                            tipXPx = pt.x.toFloat(),
+                            tipYPx = pt.y.toFloat(),
+                            animatedRes = animRes,
+                            fallbackStaticRes = staticRes,
+                            selected = pin.subject == follow,
+                        ),
+                    )
+                }
+            }
+            result
+        }
+        if (animatedPinBadges.isNotEmpty()) {
+            AnimatedPinTravelBadges(
+                items = animatedPinBadges,
+                density = density,
+                dark = dark,
+                onTap = { id -> select(id) },
+            )
+        }
         if (showControls) Column(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = controlsBottomPadding + 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -404,7 +469,20 @@ fun FullScreenFamilyMap(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(false to "2D", true to "3D").forEach { (is3d, label) ->
+                            Row(
+                            Modifier.fillMaxWidth().toggleable(traffic, role = Role.Switch) { enabled ->
+                                traffic = enabled
+                                mapPrefs.edit().putBoolean("traffic", enabled).apply()
+                            }.padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Traffic", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Switch(checked = traffic, onCheckedChange = null)
+                        }
+                        if (traffic) {
+                            TrafficLegendRow(Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                        }
+                        listOf(false to "2D", true to "3D").forEach { (is3d, label) ->
                                 val active = tilt3d == is3d
                                 Surface(
                                     onClick = {
@@ -423,6 +501,19 @@ fun FullScreenFamilyMap(
                                     }
                                 }
                             }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(traffic, role = Role.Switch) { enabled ->
+                                traffic = enabled
+                                mapPrefs.edit().putBoolean("traffic", enabled).apply()
+                            }.padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Traffic", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Switch(checked = traffic, onCheckedChange = null)
+                        }
+                        if (traffic) {
+                            TrafficLegendRow(Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                         }
                         listOf(
                             Style.MAPBOX_STREETS to "Standard",
@@ -449,14 +540,14 @@ fun FullScreenFamilyMap(
             Surface(
                 onClick = { showViewMenu = !showViewMenu },
                 shape = CircleShape,
-                color = if (showViewMenu || tilt3d) Coral else surfacePill,
-                contentColor = if (showViewMenu || tilt3d) Ink else pillText,
-                border = if (showViewMenu || tilt3d) BorderStroke(1.dp, Ink.copy(alpha = 0.2f)) else null,
+                color = if (showViewMenu || tilt3d || traffic) Coral else surfacePill,
+                contentColor = if (showViewMenu || tilt3d || traffic) Ink else pillText,
+                border = if (showViewMenu || tilt3d || traffic) BorderStroke(1.dp, Ink.copy(alpha = 0.2f)) else null,
                 shadowElevation = 7.dp,
                 modifier = Modifier.size(52.dp),
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Icon(Iconsax.Outline.Layer, "Map view", tint = if (showViewMenu || tilt3d) Ink else pillText, modifier = Modifier.size(25.dp))
+                    Icon(Iconsax.Outline.Layer, "Map view", tint = if (showViewMenu || tilt3d || traffic) Ink else pillText, modifier = Modifier.size(25.dp))
                 }
             }
             if (follow.isEmpty()) {
@@ -488,7 +579,25 @@ fun FullScreenFamilyMap(
     }
 }
 
-private fun installOverlayLayers(style: Style, dark: Boolean) {
+private fun installOverlayLayers(style: Style, dark: Boolean, trafficEnabled: Boolean = false) {
+    style.addSource(vectorSource(TRAFFIC_SOURCE) { url("mapbox://mapbox.mapbox-traffic-v1") })
+    style.addLayer(
+        lineLayer(TRAFFIC_LAYER, TRAFFIC_SOURCE) {
+            sourceLayer("traffic")
+            lineWidth(3.0)
+            lineColor(
+                match {
+                    get { literal("congestion") }
+                    literal("low"); literal("#16A34A")
+                    literal("moderate"); literal("#F59E0B")
+                    literal("heavy"); literal("#EA580C")
+                    literal("severe"); literal("#DC2626")
+                    literal("rgba(0,0,0,0)")
+                }
+            )
+            visibility(if (trafficEnabled) Visibility.VISIBLE else Visibility.NONE)
+        }
+    )
     style.addSource(geoJsonSource(ACCURACY_SOURCE) { featureCollection(FeatureCollection.fromFeatures(emptyList())) })
     style.addSource(geoJsonSource(HEADING_SOURCE) { featureCollection(FeatureCollection.fromFeatures(emptyList())) })
     style.addSource(geoJsonSource(PIN_SOURCE) { featureCollection(FeatureCollection.fromFeatures(emptyList())) })

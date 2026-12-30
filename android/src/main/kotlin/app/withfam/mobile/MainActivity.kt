@@ -1,5 +1,6 @@
 package app.withfam.mobile
 
+import androidx.compose.ui.semantics.*
 import io.github.rabehx.iconsax.Iconsax
 import io.github.rabehx.iconsax.outline.*
 import io.github.rabehx.iconsax.filled.*
@@ -28,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.semantics
@@ -45,7 +47,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -174,11 +175,13 @@ private fun WithFamApp(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     onThemeChange: (ThemeMode) -> Unit = {},
 ) {
+    val deferPermissions = rememberSaveable(m.name) { mutableStateOf(false) }
     var tab by rememberSaveable(m.name) { mutableStateOf(AppTab.MAP) }
     var settings by rememberSaveable(m.name) { mutableStateOf<PreferencePage?>(null) }
     var placesRoute by remember(m.name) { mutableStateOf<PlacesRoute?>(null) }
     var inviteOpen by rememberSaveable(m.name) { mutableStateOf(false) }
     var rideCheckOpen by rememberSaveable(m.name) { mutableStateOf(false) }
+    var selectedTripMemberId by rememberSaveable(m.name) { mutableStateOf<String?>(null) }
     var sosPracticeMode by remember(m.name) { mutableStateOf<Boolean?>(null) }
     var focusedMemberId by remember(m.name) { mutableStateOf<String?>(null) }
     val rideState=RideGuard.ui
@@ -232,7 +235,7 @@ private fun WithFamApp(
         return
     }
 
-    LaunchedEffect(rideState.deadline) { if (rideState.deadline > 0L) { settings = null; placesRoute = null; inviteOpen = false; rideCheckOpen = false; sosPracticeMode = null } }
+    LaunchedEffect(rideState.deadline) { if (rideState.deadline > 0L) { settings = null; placesRoute = null; inviteOpen = false; rideCheckOpen = false; selectedTripMemberId = null; sosPracticeMode = null } }
     sosPracticeMode?.let { practice ->
         SosScreen(
             m = m,
@@ -258,6 +261,14 @@ private fun WithFamApp(
         ) { rideCheckOpen = false }
         return
     }
+    selectedTripMemberId?.let { memberId ->
+        MemberTripsScreen(
+            m = m,
+            memberId = memberId,
+            onClose = { selectedTripMemberId = null },
+        )
+        return
+    }
     placesRoute?.let { route ->
         PlacesFlowHost(m, route) { placesRoute = null }
         return
@@ -276,6 +287,7 @@ private fun WithFamApp(
     if (tab == AppTab.MAP) {
         val appContext = LocalContext.current
         FullScreenMapScreen(
+            deferPermissions = deferPermissions,
             m = m,
             onSettings = { settings=PreferencePage.Home },
             onPermissions = { settings=PreferencePage.Permissions },
@@ -304,16 +316,20 @@ private fun WithFamApp(
                 .padding(bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Box(Modifier.fillMaxWidth()) {
-            when(tab) {
-                AppTab.JOURNEYS -> PageIntro("Driving","Your weekly report", R.drawable.wf_car)
-                AppTab.SAFETY -> PageIntro("Safety","SOS and emergency contacts", R.drawable.wf_shield)
-                AppTab.FAMILY -> PageIntro(m.family?.name ?: "Family",m.name.orEmpty() + "  ·  " + (m.family?.people.orEmpty().size + 1) + " in your circle", R.drawable.place_3d_home)
-                else -> Unit
-            }
-                Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=5.dp,end=14.dp)) {
-                    SettingsButton({settings=PreferencePage.Home})
-                }
+            val openSettings = { settings = PreferencePage.Home }
+            when (tab) {
+                AppTab.JOURNEYS -> PageIntro(
+                    "Driving",
+                    if (m.family?.people.orEmpty().isNotEmpty()) "Family trips & crash detection"
+                    else "Trips & crash detection",
+                    R.drawable.mode_3d_car,
+                    openSettings,
+                )
+                AppTab.SAFETY -> PageIntro("Safety", "SOS and roadside rescue", R.drawable.ic3d_shield, openSettings)
+                AppTab.FAMILY -> PageIntro(m.family?.name ?: "Family",
+                    (m.family?.people.orEmpty().size + 1).toString() + " in your circle",
+                    R.drawable.place_3d_home, openSettings)
+                AppTab.MAP -> Unit
             }
             Column(Modifier.padding(horizontal=20.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                 m.stop?.let {
@@ -351,6 +367,7 @@ private fun WithFamApp(
                         onOpenFamily = { tab = AppTab.FAMILY },
                         onRideSettings = { settings = PreferencePage.Rides },
                         onOpenRideCheck = { rideCheckOpen = true },
+                        onOpenMemberTrips = { selectedTripMemberId = it },
                     )
                     AppTab.SAFETY -> SafetyScreen(m, onOpenSos = { sosPracticeMode = it }, onContacts = { settings = PreferencePage.Contacts })
                     AppTab.FAMILY -> FamilyScreen(m) { inviteOpen = true }
@@ -399,18 +416,17 @@ private fun DismissibleBanner(text: String, textColor: Color, onDismiss: () -> U
  */
 @Composable
 private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
-    val dark = WithFamTheme.isDark
     val colors = MaterialTheme.colorScheme
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val tabs = AppTab.entries
     val selectedIndex = tabs.indexOf(selected).coerceAtLeast(0)
 
-    val glassFill = if (dark) Color(0xE0211927) else Color(0xF0FFFFFF)
-    val rimColor = if (dark) Color(0x42FFFFFF) else Color(0xE6FFFFFF)
-    val restingLensFill = if (dark) Color(0x36FF596A) else Color(0x22FF596A)
-    val restingActiveTint = if (dark) Color(0xFFFF7A88) else Color(0xFFD92F47)
-    val inactiveTint = colors.onSurfaceVariant.copy(alpha = if (dark) 0.78f else 0.85f)
+    val glassFill = WithFamTheme.colors.glassSurface
+    val rimColor = WithFamTheme.colors.glassBorder
+    val restingLensFill = colors.primaryContainer
+    val restingActiveTint = WithFamTheme.colors.placeAccent
+    val inactiveTint = colors.onSurfaceVariant
 
     // Continuous tab position in [0f, tabs.size - 1] driven by drag OR spring animation on tap.
     val lensIndex = remember { Animatable(selectedIndex.toFloat()) }
@@ -443,22 +459,14 @@ private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
                 .fillMaxWidth()
                 .height(64.dp)
                 .shadow(
-                    elevation = if (dark) 18.dp else 14.dp,
+                    elevation = 6.dp,
                     shape = CircleShape,
                     ambientColor = Color(0x26150B14),
                     spotColor = Color(0x2E150B14),
                 ),
             shape = CircleShape,
             color = glassFill,
-            border = BorderStroke(
-                width = 0.9.dp,
-                brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                    listOf(
-                        rimColor,
-                        if (dark) Color(0x18FFFFFF) else Color(0x22150B14),
-                    )
-                ),
-            ),
+            border = BorderStroke(1.dp, rimColor),
         ) {
             BoxWithConstraints(
                 Modifier
@@ -527,14 +535,7 @@ private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
                         .offset(x = tabWidth * lensIndex.value)
                         .width(tabWidth)
                         .fillMaxHeight()
-                        .background(restingLensFill, CircleShape)
-                        .border(
-                            width = 0.7.dp,
-                            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                                listOf(Color(0x88FFFFFF), Color(0x28FF596A))
-                            ),
-                            shape = CircleShape,
-                        ),
+                        .background(restingLensFill, CircleShape),
                 )
 
                 Row(Modifier.fillMaxSize()) {
@@ -547,7 +548,8 @@ private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
                                 .fillMaxHeight()
                                 .semantics {
                                     role = Role.Tab
-                                    contentDescription = item.label
+                                    this.selected = item == latestSelected
+                                    onClick { latestOnSelect(item); true }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -560,7 +562,7 @@ private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
                                     item.label,
                                     fontFamily = Manrope,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 12.sp,
                                     letterSpacing = 0.1.sp,
                                     color = tint,
                                     maxLines = 1,
@@ -593,6 +595,7 @@ private fun TabIcon(tab: AppTab, active: Boolean, tint: Color) {
 /** Sleek full-bleed map experience with floating frosted header, floating SOS pill & bottom sheet. */
 @Composable
 private fun FullScreenMapScreen(
+    deferPermissions: androidx.compose.runtime.MutableState<Boolean>,
     m: FamilyModel,
     onSettings: () -> Unit,
     onPermissions: () -> Unit,
@@ -619,8 +622,7 @@ private fun FullScreenMapScreen(
     val corePermsReady = remember(permRefresh) {
         mapContext.sharingReady() && isDeviceLocationEnabled(mapContext)
     }
-    var skippedSteps by remember { mutableStateOf(emptySet<AccessStep>()) }
-    val nextMissingStep = missingSteps.firstOrNull { it !in skippedSteps }
+    val nextMissingStep = if (deferPermissions.value) null else missingSteps.firstOrNull()
     val mapState = rememberFamilyMapState(m)
     var follow by remember { mutableStateOf("all") }
     var section by rememberSaveable(m.family?.id) { mutableStateOf(0) }
@@ -666,18 +668,26 @@ private fun FullScreenMapScreen(
     val glass = wfColors.glassSurface
     val sheetBg = wfColors.sheetSurface
     val pillBorder = wfColors.glassBorder
-    val collapsedSheetHeight = 64.dp
-    val sheetHeight = collapsedSheetHeight + (maxExpandDp * sheetProgress.value)
-    val navBarHeight = 64.dp
-
     val inset = WindowInsets.systemBars.asPaddingValues()
     val topBarClearance = inset.calculateTopPadding() + 74.dp
-    val bottomClearance = (if (sheetExpanded) collapsedSheetHeight + maxExpandDp * (if (fullyOpen) 1f else middle) else collapsedSheetHeight) + navBarHeight + inset.calculateBottomPadding()
+    // Measure the fixed portions including navigation insets. Use the same animated
+    // body height for layout and both controls so they track the drag in this frame.
+    var headerHeight by remember { mutableStateOf(64.dp) }
+    var barHeight by remember { mutableStateOf(78.dp + inset.calculateBottomPadding()) }
+    val sheetBase = headerHeight + barHeight
+    val bodyHeight = if (sheetProgress.value > 0.005f) maxExpandDp * sheetProgress.value else 0.dp
+    val bottomClearance = sheetBase + if (sheetExpanded) maxExpandDp * (if (fullyOpen) 1f else middle) else 0.dp
 
     val detailPerson = detailMemberId?.let { id -> mapState.members.find { it.id == id } }
     val detailPin = detailMemberId?.let { id -> mapState.pins.find { it.subject == id } }
     val selfPin = mapState.pins.find { it.subject == "self" }
     val showingDetail = detailPerson != null && detailPin != null
+    if (detailPerson != null && detailPin == null) {
+        MissingLocationSheet(detailPerson, m.busy, m.error != null, m::refresh) {
+            detailMemberId = null
+            follow = "all"
+        }
+    }
     BackHandler(showingDetail || sheetExpanded) {
         if (showingDetail) {
             detailMemberId = null
@@ -688,25 +698,30 @@ private fun FullScreenMapScreen(
     }
 
     val screenHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
-    val controlsBottomPad = sheetHeight + navBarHeight + inset.calculateBottomPadding()
+    val controlsBottomPad = sheetBase + bodyHeight
     val mapBottomPad = if (showingDetail) {
         val peek = if (detailPerson!!.id == "self") 0.255f else 0.33f
         (screenHeight * peek) + 12.dp
     } else bottomClearance
 
     Box(Modifier.fillMaxSize()) {
+        var activeRoute by remember { mutableStateOf<RouteTrafficEstimate?>(null) }
+        var fitRouteTick by remember { mutableIntStateOf(0) }
         FullScreenFamilyMap(
             state = mapState,
             follow = follow,
             select = { id ->
                 follow = id
                 if (id.isNotEmpty() && id != "all") detailMemberId = id
+                if (id == "all") activeRoute = null
                 if (id.isEmpty() && detailMemberId == null && sheetExpanded) snapSheet(false)
             },
             topOverlayPadding = topBarClearance,
             bottomOverlayPadding = mapBottomPad,
             controlsBottomPadding = controlsBottomPad,
             showControls = !showingDetail,
+            activeRoute = if (showingDetail) activeRoute else null,
+            fitRouteTick = fitRouteTick,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -731,8 +746,14 @@ private fun FullScreenMapScreen(
                     onSelectTab(AppTab.JOURNEYS)
                 },
                 onBack = {
+                    activeRoute = null
                     detailMemberId = null
                     follow = "all"
+                },
+                onRouteEstimate = { activeRoute = it },
+                onViewRoute = {
+                    follow = ""
+                    fitRouteTick++
                 },
                 memberIndex = currentIdx,
                 memberCount = viewable.size,
@@ -758,11 +779,11 @@ private fun FullScreenMapScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                Surface(shape=CircleShape,color=Coral,shadowElevation=5.dp,border=BorderStroke(1.dp,Ink)) {
-                    Signature(Modifier.width(154.dp).height(48.dp).padding(horizontal=5.dp))
+                Surface(shape=CircleShape,color=wfColors.glassSurface,shadowElevation=3.dp) {
+                    Signature(Modifier.width(126.dp).height(48.dp).padding(horizontal=12.dp), WithFamTheme.isDark)
                 }
                 Spacer(Modifier.weight(1f))
-                Surface(onClick=m::refresh,enabled=!m.busy,color=wfColors.glassSurface,contentColor=colors.onSurface,shape=CircleShape,shadowElevation=6.dp,modifier=Modifier.size(52.dp)) {
+                Surface(onClick=m::refresh,enabled=!m.busy,color=wfColors.glassSurface,contentColor=colors.onSurface,shape=CircleShape,shadowElevation=3.dp,modifier=Modifier.size(48.dp)) {
                     Box(contentAlignment=Alignment.Center) {
                         Icon(Iconsax.Outline.Refresh,"Refresh",Modifier.size(23.dp),tint=colors.onSurface)
                     }
@@ -814,32 +835,39 @@ private fun FullScreenMapScreen(
             }
         }
 
-        // Larger thumb-friendly SOS pill anchored bottom-left, gliding right above the bottom sheet.
-        val sosTint = wfColors.statusAlert
         Surface(
             onClick = onOpenSos,
             shape = CircleShape,
-            color = wfColors.statusAlertBg,
-            contentColor = sosTint,
-            border = BorderStroke(1.5.dp, sosTint),
-            shadowElevation = 7.dp,
+            color = wfColors.cardSurface,
+            contentColor = colors.onSurface,
+            shadowElevation = 4.dp,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = 14.dp, bottom = controlsBottomPad + 14.dp)
-                .height(52.dp),
+                .heightIn(min = 52.dp),
         ) {
             Row(
-                Modifier.padding(horizontal = 18.dp),
+                Modifier.padding(start = 14.dp, end = 18.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    Iconsax.Outline.Danger,
-                    contentDescription = "SOS",
-                    tint = sosTint,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text("SOS", fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Canvas(Modifier.size(24.dp)) {
+                    // Life ring with four contrasting bands.
+                    val unit = size.minDimension / 24f
+                    val rim = Stroke(width = 2f * unit)
+                    drawCircle(colors.onSurface, radius = 10.5f * unit, style = rim)
+                    drawCircle(colors.onSurface, radius = 5f * unit, style = rim)
+                    repeat(4) { index ->
+                        drawArc(
+                            color = colors.onSurface, startAngle = 30f + 90f * index,
+                            sweepAngle = 30f, useCenter = false,
+                            topLeft = androidx.compose.ui.geometry.Offset(4.25f * unit, 4.25f * unit),
+                            size = androidx.compose.ui.geometry.Size(15.5f * unit, 15.5f * unit),
+                            style = Stroke(width = 5.5f * unit),
+                        )
+                    }
+                }
+                Text("SOS", style = MaterialTheme.typography.titleMedium, letterSpacing = 0.4.sp)
             }
         }
 
@@ -860,7 +888,7 @@ private fun FullScreenMapScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .shadow(16.dp, RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
+                    .shadow(7.dp, RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp))
                     .then(dragModifier),
                 shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
                 color = sheetBg,
@@ -869,10 +897,11 @@ private fun FullScreenMapScreen(
                     Column(
                         Modifier
                             .fillMaxWidth()
+                            .onSizeChanged { headerHeight = with(density) { it.height.toDp() } }
                             .clickable(onClickLabel = if (sheetExpanded) "Collapse circle" else "Expand circle") { snapSheet(!sheetExpanded) }
                             .padding(
                                 top = 10.dp,
-                                bottom = if (sheetProgress.value > 0.05f) 8.dp else 14.dp,
+                                bottom = 12.dp,
                                 start = 20.dp,
                                 end = 20.dp,
                             ),
@@ -913,10 +942,10 @@ private fun FullScreenMapScreen(
                         }
                     }
 
-                    if (sheetProgress.value > 0.005f) Column(
+                    if (bodyHeight > 0.dp) Column(
                         Modifier
                             .fillMaxWidth()
-                            .height(maxExpandDp * sheetProgress.value)
+                            .height(bodyHeight)
                             .clipToBounds()
                             .graphicsLayer { alpha = (sheetProgress.value * 3f).coerceIn(0f, 1f) }
                             .verticalScroll(key(section) { rememberScrollState() })
@@ -942,7 +971,7 @@ private fun FullScreenMapScreen(
                                 Spacer(Modifier.height(6.dp))
                                 Surface(
                                     onClick = {
-                                        if (missingSteps.isNotEmpty()) skippedSteps = emptySet()
+                                        if (missingSteps.isNotEmpty()) deferPermissions.value = false
                                         else onSharing()
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -980,7 +1009,14 @@ private fun FullScreenMapScreen(
                             Spacer(Modifier.height(8.dp))
                             FamilyNearby(mapState, onPlaces = { onOpenPlaces(PlacesRoute.List) },
                                 onMember = { id -> follow = id; detailMemberId = id })
-                            LateArrivalsCard(m.lateArrivalAlerts, m.family?.people.orEmpty())
+                            LateArrivalsCard(
+                                alerts = m.lateArrivalAlerts,
+                                members = m.family?.people.orEmpty(),
+                                pins = mapState.pins,
+                                places = mapState.places,
+                                nowMs = mapState.now,
+                                onViewMember = { id -> follow = id; detailMemberId = id },
+                            )
                         } else {
                             val peers = m.family?.people.orEmpty()
                             if (peers.isEmpty()) {
@@ -995,8 +1031,8 @@ private fun FullScreenMapScreen(
                                 if (member.id == "self" && !mapState.granted) {
                                     PrimaryShowMe(onPermissions)
                                 } else if (p == null) {
-                                    Surface(color = colors.surface) {
-                                        Row(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically,
+                                    Surface(color = sheetBg, onClick = { detailMemberId = member.id }) {
+                                        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp, vertical=10.dp),verticalAlignment=Alignment.CenterVertically,
                                             horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                             Avatar(member, wfColors.selfAccent, 52.dp)
                                             Column(Modifier.weight(1f)) {
@@ -1038,7 +1074,8 @@ private fun FullScreenMapScreen(
                     }
                 }
             }
-            Box(Modifier.fillMaxWidth().background(colors.surface)) {
+            Box(Modifier.fillMaxWidth().background(colors.surface)
+                .onSizeChanged { barHeight = with(density) { it.height.toDp() } }) {
                 CoralPopBottomBar(selected = AppTab.MAP, onSelect = onSelectTab)
             }
         }
@@ -1046,7 +1083,7 @@ private fun FullScreenMapScreen(
             SequentialPermissionSheet(
                 step = nextMissingStep,
                 onDoneStep = { permRefresh++ },
-                onSkip = { skippedSteps = skippedSteps + nextMissingStep },
+                onSkip = { deferPermissions.value = true },
             )
         }
     }
@@ -1126,7 +1163,7 @@ internal fun ClayButton(
     val bodyBrush = if (enabled) {
         androidx.compose.ui.graphics.Brush.verticalGradient(
             if (pressed) listOf(Color(0xFFFA5062), Color(0xFFEE4458))
-            else listOf(Color(0xFFFF6877), Color(0xFFFF596A), Color(0xFFF64D5E))
+            else listOf(Color(0xFFFF6877), Color(0xFFFF596A), Color(0xFFFF596A))
         )
     } else {
         androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -1148,12 +1185,12 @@ internal fun ClayButton(
                 scaleY = scale
             }
             .shadow(
-                elevation = if (enabled && !pressed) 5.dp else 1.dp,
-                shape = CircleShape,
+                elevation = if (enabled && !pressed) 3.dp else 0.dp,
+                shape = MaterialTheme.shapes.medium,
                 ambientColor = if (enabled) Color(0x38FF596A) else Color.Transparent,
                 spotColor = if (enabled) Color(0x45FF596A) else Color.Transparent,
             )
-            .background(lipColor, CircleShape)
+            .background(lipColor, MaterialTheme.shapes.medium)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -1167,14 +1204,14 @@ internal fun ClayButton(
                 .fillMaxWidth()
                 .height(heightDp)
                 .offset(y = pressOffset)
-                .background(bodyBrush, CircleShape)
+                .background(bodyBrush, MaterialTheme.shapes.medium)
                 .border(
                     width = 0.75.dp,
                     brush = androidx.compose.ui.graphics.Brush.verticalGradient(
                         if (enabled) listOf(Color(0x4DFFFFFF), Color(0x10B91C1C))
                         else listOf(Color(0x33FFFFFF), Color.Transparent)
                     ),
-                    shape = CircleShape,
+                    shape = MaterialTheme.shapes.medium,
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -1186,7 +1223,7 @@ internal fun ClayButton(
                     label,
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.5.sp,
+                        fontSize = 16.sp,
                         letterSpacing = 0.1.sp,
                     ),
                     color = textColor,

@@ -31,6 +31,8 @@ class LiveLocationService : Service(), LocationListener {
             private set
         var recentTrips by mutableStateOf<List<AutoTrip>>(emptyList())
             private set
+        var recentHabits by mutableStateOf<List<HabitEvent>>(emptyList())
+            private set
         var lastFix by mutableStateOf<Pin?>(null)
             private set
         var status by mutableStateOf("Location updates stopped")
@@ -118,6 +120,7 @@ class LiveLocationService : Service(), LocationListener {
             while (isActive) {
                 delay(LocationPolicy.watchdog(wait, SystemClock.elapsedRealtime()<viewingUntil,lowPower()))
                 if (!checkAccess()) return@launch
+                checkIdleTrip(SystemClock.elapsedRealtime())
                 wait = if (wait <= 15000L) {
                     if (!lowPower() && SystemClock.elapsedRealtime()<viewingUntil) 20000L else 180000L
                 } else 15000L
@@ -151,6 +154,7 @@ class LiveLocationService : Service(), LocationListener {
     override fun onCreate() {
         super.onCreate()
         recentTrips = AutoTripStore.load(this)
+        recentHabits = DrivingHabitStore.load(this)
         registerReceiver(powerReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         scope.launch {
             for (power in powerUpdates) {
@@ -414,10 +418,28 @@ class LiveLocationService : Service(), LocationListener {
     private var activityHint: Travel?=null
     private val trips=TripDetector()
     private val tripTracker = AutoTripTracker()
+    private val habitDetector = DrivingHabitDetector()
+    private var lastTripMoveElapsed = -1L
     private var autoStart: Job?=null
     private var pauseUntilStop=false
     private var retryTripAt=0L
     private var sentTravel: Travel?=null
+
+    private fun currentSavedPlaceLabel(): String? = lastFix?.let { fix ->
+        arrivalEngines.values.firstOrNull { it.presence == PlacePresence.INSIDE }?.place?.label
+            ?: arrivalEngines.values.firstOrNull {
+                ArrivalEngine.haversineMeters(fix.lat, fix.lon, it.place.lat, it.place.lon) <= it.place.entryRadiusMeters
+            }?.place?.label
+    }
+
+    private fun checkIdleTrip(nowElapsed: Long) {
+        if (currentTrip == null || lastTripMoveElapsed < 0L) return
+        val idleMs = nowElapsed - lastTripMoveElapsed
+        val placeLabel = currentSavedPlaceLabel()
+        if ((placeLabel != null && idleMs >= 180_000L) || idleMs >= 480_000L) {
+            finishCurrentTrip(placeLabel)
+        }
+    }
 
     private fun publishCompletedTrip(trip: AutoTrip) {
         WithFamNotifications.showTripSummaryNotification(this, trip)
@@ -442,14 +464,18 @@ class LiveLocationService : Service(), LocationListener {
         }
     }
 
-    fun finishCurrentTrip() {
-        val placeLabel = lastFix?.let { fix ->
-            arrivalEngines.values.firstOrNull {
-                ArrivalEngine.haversineMeters(fix.lat, fix.lon, it.place.lat, it.place.lon) <= it.place.entryRadiusMeters
-            }?.place?.label
-        }
+    fun finishCurrentTrip(placeLabelOverride: String? = null) {
+        val placeLabel = placeLabelOverride ?: currentSavedPlaceLabel()
         val event = tripTracker.finishNow(System.currentTimeMillis(), placeLabel)
         currentTrip = null
+        lastTripMoveElapsed = -1L
+        trips.reset()
+        pauseUntilStop = false
+        retryTripAt = 0L
+        val currentRide = RideGuard.ui
+        if (currentRide.detected && currentRide.deadline == 0L && currentRide.repliedTo == null && !currentRide.submitting) {
+            ride.stop(if (placeLabel != null) "Arrived at $placeLabel." else "Trip ended automatically.")
+        }
         if (event != null) {
             recentTrips = AutoTripStore.prepend(this, event.trip)
             publishCompletedTrip(event.trip)
@@ -468,7 +494,8 @@ class LiveLocationService : Service(), LocationListener {
     }
 
     fun endRide() {
-        pauseUntilStop=trips.travelling
+        val stillMoving = lastFix?.speed?.let { it >= 2.0 } == true
+        pauseUntilStop = trips.travelling && stillMoving
         autoStart?.cancel()
         ride.stop()
     }
@@ -614,6 +641,17 @@ class LiveLocationService : Service(), LocationListener {
             ?: arrivalEngines.values.firstOrNull {
                 ArrivalEngine.haversineMeters(point.latitude, point.longitude, it.place.lat, it.place.lon) <= it.place.entryRadiusMeters
             }?.place?.label
+        val screenAwake = runCatching { getSystemService(PowerManager::class.java).isInteractive }.getOrDefault(false)
+        val habitEvents = habitDetector.observe(
+            elapsedMillis = elapsed,
+            wallTimeMillis = point.time,
+            speedMps = point.measuredSpeed(),
+            accuracyMeters = point.accuracy,
+            screenInteractive = screenAwake,
+        )
+        if (habitEvents.isNotEmpty()) {
+            recentHabits = DrivingHabitStore.append(this, habitEvents, point.time)
+        }
         when (val evt = tripTracker.observe(
             elapsedMillis = elapsed,
             wallTimeMillis = point.time,
@@ -626,18 +664,34 @@ class LiveLocationService : Service(), LocationListener {
         )) {
             is AutoTripEvent.Started -> {
                 currentTrip = evt.trip
+                lastTripMoveElapsed = elapsed
                 update(status)
             }
             is AutoTripEvent.Updated -> {
                 currentTrip = evt.trip
+                if ((point.measuredSpeed() ?: 0.0) >= 2.0 || (distance >= 25f && point.accuracy <= 40f)) {
+                    lastTripMoveElapsed = elapsed
+                }
             }
             is AutoTripEvent.Finished -> {
                 currentTrip = null
+                lastTripMoveElapsed = -1L
+                trips.reset()
+                pauseUntilStop = false
+                retryTripAt = 0L
+                val cr = RideGuard.ui
+                if (cr.detected && cr.deadline == 0L && cr.repliedTo == null && !cr.submitting) {
+                    ride.stop(evt.trip.endPlace?.let { "Arrived at $it." } ?: "Trip ended automatically.")
+                }
                 recentTrips = AutoTripStore.prepend(this, evt.trip)
                 publishCompletedTrip(evt.trip)
                 update(status)
             }
-            null -> Unit
+            null -> {
+                if (currentTrip != null && (point.measuredSpeed() ?: 0.0) >= 2.0 && point.accuracy <= 40f) {
+                    lastTripMoveElapsed = elapsed
+                }
+            }
         }
         val powerNow=BatteryHealth.fromAndroid(this)
         lastFix=point.localPin().copy(travel=activity,battery=powerNow.percent,charging=powerNow.charging)
@@ -766,6 +820,11 @@ class LiveLocationService : Service(), LocationListener {
             point.measuredSpeed(), SystemClock.elapsedRealtime() - elapsedMillis)
         val emitted = arrivalEngines.values.mapNotNull { it.evaluate(fix) }
         if (emitted.isNotEmpty()) {
+            emitted.firstOrNull { it.type == PlaceTransitionType.ARRIVED }?.let { arrived ->
+                if (currentTrip != null || trips.travelling) {
+                    finishCurrentTrip(arrived.placeLabel)
+                }
+            }
             scope.launch {
                 emitted.forEach { event ->
                     val start = SystemClock.elapsedRealtime()

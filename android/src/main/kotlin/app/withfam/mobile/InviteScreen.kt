@@ -23,7 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -64,7 +63,6 @@ internal fun InviteScreen(
     val wfColors = WithFamTheme.colors
     val isDark = WithFamTheme.isDark
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val family = m.family
     val circleName = family?.name.orEmpty().ifBlank { "Family" }
 
@@ -393,7 +391,8 @@ internal fun InviteScreen(
                                         )
                                         OutlinedButton(
                                             onClick = {
-                                                clipboard.setText(AnnotatedString(displayCode))
+                                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("WithFam invite", displayCode))
                                                 copied = true
                                             },
                                             shape = CircleShape,

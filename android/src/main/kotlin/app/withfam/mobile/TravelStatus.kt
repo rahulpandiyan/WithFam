@@ -57,12 +57,24 @@ class TripDetector {
     private var lastStop=-1L
     var travelling=false
         private set
+
+    fun reset() {
+        first=-1L
+        last=-1L
+        idle=-1L
+        lastStop=-1L
+        travelling=false
+    }
+
     fun observe(time: Long, speed: Double?, accuracy: Float, hint: Travel?): Boolean {
         if (time<=last) return travelling
         if (last>=0 && time-last>45000) first=-1
         last=time
         if (speed==null || speed !in 0.0..75.0 || accuracy !in .1f..30f) {
-            first=-1;idle=-1
+            first=-1
+            // Never start a trip on noisy/missing-speed fixes, but don't erase an
+            // already-started stop timer just because the user walked indoors.
+            if (!travelling) idle=-1
             return travelling
         }
         val moving=speed>=5.56 || (speed>=2.5 && hint in setOf(Travel.CYCLE,Travel.RIDE))

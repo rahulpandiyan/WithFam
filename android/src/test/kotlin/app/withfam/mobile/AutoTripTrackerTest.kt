@@ -127,4 +127,133 @@ class AutoTripTrackerTest {
         assertEquals(0, cleanSpeedKmh(12.0, 35f)) // poor accuracy rejected completely
         assertEquals(36, cleanSpeedKmh(10.0, 8f))
     }
+
+    @Test
+    fun finishingTripResetsDetectorSoNextTripStartsImmediately() {
+        val tracker = AutoTripTracker()
+        val t0 = 1_700_000_000_000L
+
+        // Trip 1: Home -> College.
+        tracker.observe(10_000L, t0, 12.9716, 77.5946, 10.0, 8f, Travel.MOTO, "Home")
+        val firstStart = tracker.observe(16_000L, t0 + 6_000L, 12.9722, 77.5946, 10.0, 8f, Travel.MOTO, null)
+        assertTrue(firstStart is AutoTripEvent.Started)
+        tracker.observe(45_000L, t0 + 35_000L, 12.9760, 77.5946, 10.0, 8f, Travel.MOTO, "College")
+
+        // Finish Trip 1 (manually or on ARRIVED at College).
+        val firstEnd = tracker.finishNow(t0 + 40_000L, "College")
+        assertTrue(firstEnd is AutoTripEvent.Finished)
+        assertEquals("College", (firstEnd as AutoTripEvent.Finished).trip.endPlace)
+        assertNull(tracker.activeTrip)
+
+        // Immediately leave College -> Trip 2 must start without waiting 3 min at rest.
+        assertNull(tracker.observe(60_000L, t0 + 50_000L, 12.9761, 77.5946, 10.0, 8f, Travel.MOTO, "College"))
+        val secondStart = tracker.observe(66_000L, t0 + 56_000L, 12.9767, 77.5946, 10.0, 8f, Travel.MOTO, null)
+        assertTrue(secondStart is AutoTripEvent.Started)
+        assertEquals("College", (secondStart as AutoTripEvent.Started).trip.startPlace)
+    }
+
+    @Test
+    fun autoFinishesAtSavedPlaceOnNoisyIndoorFixesAndRestartsNextTrip() {
+        val tracker = AutoTripTracker()
+        val t0 = 1_700_000_000_000L
+
+        tracker.observe(10_000L, t0, 12.9716, 77.5946, 10.0, 8f, Travel.CAR, "Home")
+        assertTrue(tracker.observe(16_000L, t0 + 6_000L, 12.9722, 77.5946, 10.0, 8f, Travel.CAR, null) is AutoTripEvent.Started)
+        tracker.observe(50_000L, t0 + 40_000L, 12.9760, 77.5946, 10.0, 8f, Travel.CAR, "College")
+
+        // User walks indoors at College: GPS degrades to accuracy 65 m and speed becomes null.
+        assertNull(tracker.observe(90_000L, t0 + 80_000L, 12.9760, 77.5946, null, 65f, null, "College"))
+        val ended = tracker.observe(235_000L, t0 + 225_000L, 12.9760, 77.5946, null, 65f, null, "College")
+        assertTrue(ended is AutoTripEvent.Finished)
+        assertEquals("College", (ended as AutoTripEvent.Finished).trip.endPlace)
+        assertNull(tracker.activeTrip)
+
+        // Leaving College later starts a brand new trip cleanly.
+        assertNull(tracker.observe(300_000L, t0 + 290_000L, 12.9761, 77.5946, 9.0, 8f, Travel.CAR, "College"))
+        assertTrue(tracker.observe(306_000L, t0 + 296_000L, 12.9767, 77.5946, 9.0, 8f, Travel.CAR, null) is AutoTripEvent.Started)
+    }
+
+    @Test
+    fun autoFinishesAtSavedPlaceAfterTwoMinutesStationary() {
+        val tracker = AutoTripTracker()
+        val t0 = 1_700_000_000_000L
+
+        tracker.observe(10_000L, t0, 12.9716, 77.5946, 10.0, 8f, Travel.CAR, "Home")
+        assertTrue(tracker.observe(16_000L, t0 + 6_000L, 12.9722, 77.5946, 10.0, 8f, Travel.CAR, null) is AutoTripEvent.Started)
+        tracker.observe(50_000L, t0 + 40_000L, 12.9760, 77.5946, 10.0, 8f, Travel.CAR, "College")
+
+        // Stopped at College with clean GPS for 2+ min -> auto-ends cleanly.
+        assertTrue(tracker.observe(60_000L, t0 + 50_000L, 12.9760, 77.5946, 0.0, 8f, Travel.STILL, "College") is AutoTripEvent.Updated)
+        val ended = tracker.observe(175_000L, t0 + 165_000L, 12.9760, 77.5946, 0.0, 8f, Travel.STILL, "College")
+        assertTrue(ended is AutoTripEvent.Finished)
+        assertEquals("College", (ended as AutoTripEvent.Finished).trip.endPlace)
+    }
+
+    @Test
+    fun parsesSharedTripEndEventsForFamilyMembers() {
+        val now = java.time.Instant.ofEpochMilli(1_700_000_000_000L)
+        val full = parseCircleTripEvent(
+            CircleEvent("e1", "c1", "u2", "Rahul", "TRIP_END", "", "Home → Office: 6.1 km in 28 min · Avg 13 km/h · Top 42 km/h", now),
+        )
+        assertNotNull(full)
+        assertEquals("Home → Office", full!!.title)
+        assertEquals("u2", full.subjectUid)
+        assertEquals(6100.0, full.distanceMeters, 0.1)
+        assertEquals(28, full.durationMinutes)
+        assertEquals(13, full.avgSpeedKmh)
+        assertEquals(42, full.peakSpeedKmh)
+
+        val meters = parseCircleTripEvent(
+            CircleEvent("e2", "c1", "u3", "Priya", "TRIP_END", "", "From College: 850 m in 5 min · Top 24 km/h", now),
+        )
+        assertNotNull(meters)
+        assertEquals("From College", meters!!.title)
+        assertEquals(850.0, meters.distanceMeters, 0.1)
+        assertEquals(5, meters.durationMinutes)
+        assertEquals(0, meters.avgSpeedKmh)
+        assertEquals(24, meters.peakSpeedKmh)
+
+        val nonTrip = parseCircleTripEvent(
+            CircleEvent("e3", "c1", "u2", "Rahul", "ARRIVED", "p1", "Home", now),
+        )
+        assertNull(nonTrip)
+    }
+
+    @Test
+    fun prunesTripsOlderThan30Days() {
+        val now = 1_700_000_000_000L
+        val dayMs = 24L * 60L * 60L * 1000L
+        val recent = AutoTrip(
+            id = "recent",
+            startedAt = now - 5 * dayMs,
+            endedAt = now - 5 * dayMs + 600_000L,
+            startLat = 12.97,
+            startLon = 77.59,
+            endLat = 12.98,
+            endLon = 77.60,
+            distanceMeters = 1800.0,
+        )
+        val boundary = AutoTrip(
+            id = "day29",
+            startedAt = now - 29 * dayMs,
+            endedAt = now - 29 * dayMs + 600_000L,
+            startLat = 12.97,
+            startLon = 77.59,
+            endLat = 12.98,
+            endLon = 77.60,
+            distanceMeters = 1200.0,
+        )
+        val old = AutoTrip(
+            id = "day31",
+            startedAt = now - 31 * dayMs,
+            endedAt = now - 31 * dayMs + 600_000L,
+            startLat = 12.97,
+            startLon = 77.59,
+            endLat = 12.98,
+            endLon = 77.60,
+            distanceMeters = 2500.0,
+        )
+        val kept = pruneTripsOlderThan30Days(listOf(old, boundary, recent), now)
+        assertEquals(listOf("recent", "day29"), kept.map { it.id })
+    }
 }

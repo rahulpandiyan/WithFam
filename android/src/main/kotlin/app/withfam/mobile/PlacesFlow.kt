@@ -41,6 +41,7 @@ import io.github.rabehx.iconsax.filled.*
 import io.github.rabehx.iconsax.outline.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.Locale
@@ -66,7 +67,7 @@ internal data class PlaceCandidate(
     val lon: Double,
 )
 
-private fun bestUserCoords(context: Context): Pair<Double, Double>? {
+internal fun bestUserCoords(context: Context): Pair<Double, Double>? {
     val now = System.currentTimeMillis()
     if (context.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
         return null
@@ -93,6 +94,7 @@ private fun searchAddresses(
     query: String,
     biasLat: Double?,
     biasLon: Double?,
+    resolveNames: Boolean = true,
 ): List<PlaceCandidate> {
     if (!Geocoder.isPresent()) return emptyList()
     val geocoder = Geocoder(context, Locale.getDefault())
@@ -113,16 +115,19 @@ private fun searchAddresses(
     } catch (_: RuntimeException) {
         emptyList()
     }
-    return raw.mapNotNull { addr ->
-        if (!addr.hasLatitude() || !addr.hasLongitude()) return@mapNotNull null
-        val title = listOfNotNull(addr.featureName, addr.thoroughfare, addr.subLocality, addr.locality)
-            .map { it.trim() }
-            .firstOrNull { it.isNotEmpty() && !it.matches(Regex("^\\d+$")) }
-            ?: addr.getAddressLine(0)?.substringBefore(",")?.trim()
-            ?: return@mapNotNull null
-        val full = addr.getAddressLine(0)?.trim().orEmpty()
-        val subtitle = if (full.isNotBlank()) full else listOfNotNull(addr.subLocality, addr.locality, addr.adminArea).joinToString(", ")
-        PlaceCandidate(title, subtitle, addr.latitude, addr.longitude)
+    return raw.mapIndexedNotNull { index, addr ->
+        if (!addr.hasLatitude() || !addr.hasLongitude()) return@mapIndexedNotNull null
+        val full = addr.getAddressLine(0)?.trim().orEmpty().ifBlank {
+            listOfNotNull(addr.thoroughfare, addr.subLocality, addr.locality, addr.adminArea).joinToString(", ")
+        }
+        val feature = addr.featureName.orEmpty().trim()
+        val resolved = if (resolveNames && index < 3 && isStreetNumber(feature)) {
+            lookupAddress(context, addr.latitude, addr.longitude)
+        } else null
+        val name = placeResultTitle(query, feature, full, resolved)
+        if (name.isBlank()) return@mapIndexedNotNull null
+        val subtitle = if (resolved != null && resolved.contains(name, ignoreCase = true)) resolved else full
+        PlaceCandidate(name, cleanPlaceAddress(subtitle), addr.latitude, addr.longitude)
     }.distinctBy { "${it.title.lowercase()}_${String.format(Locale.US, "%.3f,%.3f", it.lat, it.lon)}" }
 }
 
@@ -136,7 +141,7 @@ private fun loadNearbyPopularPlaces(
     if (local.isNotEmpty()) return local
     // Use named destinations, never arbitrary street addresses at offset coordinates.
     return listOf("park","school","hospital","shopping mall")
-        .flatMap { searchAddresses(context,it,lat,lon).take(3) }
+        .flatMap { searchAddresses(context,it,lat,lon,resolveNames=false).take(3) }
         .filter { ArrivalEngine.haversineMeters(lat,lon,it.lat,it.lon) <= 10000 }
         .distinctBy { it.title.lowercase() }
         .sortedBy { ArrivalEngine.haversineMeters(lat,lon,it.lat,it.lon) }
@@ -193,8 +198,8 @@ fun PlacesFlowHost(
                 stack = stack + PlacesRoute.PickOnMap(
                     initialLat = candidate.lat,
                     initialLon = candidate.lon,
-                    presetName = candidate.title.take(32),
-                    initialAddress = candidate.subtitle,
+                    presetName = candidate.title,
+                    initialAddress = candidate.subtitle.ifBlank { null },
                 )
             },
         ) }
@@ -263,9 +268,9 @@ private fun PlacesListScreen(
                 Column(Modifier.weight(1f)) {
                     Text("Saved places", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        if (hasCircle) "${m.family?.name ?: "Circle"} · ${places.size} / 20 saved"
+                        if (hasCircle) "${m.family?.name ?: "Circle"} · ${places.size} of 20 saved"
                         else "Join a circle to share places",
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
                         color = colors.onSurfaceVariant,
                     )
                 }
@@ -275,7 +280,7 @@ private fun PlacesListScreen(
             if (hasCircle && places.size < 20) {
                 Surface(
                     color = colors.surface,
-                    shadowElevation = 8.dp,
+                    shadowElevation = 0.dp,
                 ) {
                     Box(
                         Modifier
@@ -283,15 +288,7 @@ private fun PlacesListScreen(
                             .navigationBarsPadding()
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                     ) {
-                        Button(
-                            onClick = onAddPlace,
-                            elevation = actionDepth(),
-                            modifier = Modifier.fillMaxWidth().height(52.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                        ) {
-                            Text("Add a place", fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        }
+                        Primary("Add a place", true, onAddPlace)
                     }
                 }
             }
@@ -324,7 +321,7 @@ private fun PlacesListScreen(
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(24.dp),
-                    color = colors.surfaceVariant.copy(alpha = 0.5f),
+                    color = colors.surface,
                 ) {
                     Column(
                         Modifier.padding(28.dp),
@@ -334,7 +331,7 @@ private fun PlacesListScreen(
                         Image(painterResource(R.drawable.place_3d_home), null, Modifier.size(84.dp))
                         Text("No saved places yet", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Add Home, Office, or College so everyone in your circle gets automatic check-in and departure alerts.",
+                            "Save a place to get alerts when family members arrive or leave.",
                             color = colors.onSurfaceVariant,
                             fontSize = 13.sp,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -351,8 +348,7 @@ private fun PlacesListScreen(
                         onClick = { onOpenPlace(place) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(20.dp),
-                        color = colors.surface,
-                        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.55f)),
+                        color = WithFamTheme.colors.cardSurface,
                     ) {
                         Row(
                             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -365,9 +361,9 @@ private fun PlacesListScreen(
                                 Text(
                                     buildString {
                                         dist?.let { append(formatDist(it)).append(" · ") }
-                                        append("${place.radiusMeters.toInt()} m zone · By ${if (canRemove) "you" else place.createdByName}")
+                                        append("${place.radiusMeters.toInt()} m radius")
                                     },
-                                    fontSize = 12.sp,
+                                    fontSize = 14.sp,
                                     color = colors.onSurfaceVariant,
                                 )
                             }
@@ -410,7 +406,9 @@ private fun AddPlaceScreen(
         loadingNearby = false
     }
 
-    LaunchedEffect(query) {
+    var submitted by rememberSaveable { mutableStateOf(false) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    LaunchedEffect(query, submitted) {
         val trimmed = query.trim()
         if (trimmed.length < 2) {
             searchResults = emptyList()
@@ -418,9 +416,20 @@ private fun AddPlaceScreen(
             return@LaunchedEffect
         }
         searching = true
-        delay(350)
+        if (!submitted) delay(350)
         searchResults = withContext(Dispatchers.IO) {
-            searchAddresses(context.applicationContext, trimmed, userLat, userLon)
+            val app = context.applicationContext
+            val results = providerSearch(app, trimmed, userLat, userLon, submitted)
+            coroutineContext.ensureActive()
+            val retry = landmarkRetry(trimmed, results)
+            val extra = when {
+                retry != null -> providerSearch(app, retry, userLat, userLon, !submitted)
+                results.isEmpty() -> providerSearch(app, trimmed, userLat, userLon, !submitted)
+                else -> emptyList()
+            }
+            coroutineContext.ensureActive()
+            rankPlaces(trimmed, results + extra).take(10)
+                .ifEmpty { searchAddresses(app, trimmed, userLat, userLon) }
         }
         searching = false
     }
@@ -451,54 +460,26 @@ private fun AddPlaceScreen(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Address search field
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                color = colors.surfaceVariant.copy(alpha = if (dark) 0.55f else 0.7f),
-                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(Iconsax.Outline.Location, null, tint = Coral, modifier = Modifier.size(20.dp))
-                    Box(Modifier.weight(1f)) {
-                        if (query.isEmpty()) {
-                            Text("Enter address, street or landmark", color = colors.onSurfaceVariant, fontSize = 15.sp)
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp, fontFamily = Manrope),
-                            cursorBrush = SolidColor(Coral),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (query.isNotEmpty()) {
-                        Surface(
-                            onClick = { query = "" },
-                            shape = CircleShape,
-                            color = colors.onSurfaceVariant.copy(alpha = 0.16f),
-                            modifier = Modifier.size(26.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("×", color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-            }
+            FamField(
+                value = query,
+                onValueChange = { submitted = false; query = it },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = {
+                    focus.clearFocus()
+                    submitted = true
+                }),
+                label = { Text("Place, address or landmark") },
+                trailingIcon = if (query.isBlank()) null else {
+                    { TextButton(onClick = { query = "" }) { Text("Clear", color = colors.secondary) } }
+                },
+            )
 
-            // Prominent Life360-style "Locate on map" action card
             Surface(
-                onClick = { onLocateOnMap(query.trim().take(32)) },
+                onClick = { onLocateOnMap(query.trim()) },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
-                color = Coral.copy(alpha = if (dark) 0.18f else 0.12f),
-                border = BorderStroke(1.dp, Coral.copy(alpha = 0.45f)),
+                color = WithFamTheme.colors.cardSurface,
             ) {
                 Row(
                     Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
@@ -512,7 +493,7 @@ private fun AddPlaceScreen(
                     }
                     Column(Modifier.weight(1f)) {
                         Text("Locate on map", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.onSurface)
-                        Text("Move the pin to the exact spot and save", fontSize = 12.sp, color = colors.onSurfaceVariant)
+                        Text("Move the map to position the pin", fontSize = 14.sp, color = colors.onSurfaceVariant)
                     }
                 }
             }
@@ -526,7 +507,7 @@ private fun AddPlaceScreen(
                     }
                 } else if (searchResults.isEmpty()) {
                     Text(
-                        "No exact matches found. Try tapping “Locate on map” above to place the pin manually.",
+                        "No matches. Try another address or choose a spot on the map.",
                         color = colors.onSurfaceVariant,
                         fontSize = 13.sp,
                     )
@@ -600,8 +581,7 @@ private fun CandidateRow(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+        color = WithFamTheme.colors.cardSurface,
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
@@ -614,12 +594,13 @@ private fun CandidateRow(
                 modifier = Modifier.size(40.dp),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(candidate.title, fontWeight = FontWeight.SemiBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(candidate.title, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val street = candidate.subtitle.removePrefix(candidate.title + ", ")
                 Text(
-                    listOf(dist, candidate.subtitle).filter { it.isNotBlank() }.joinToString(" · "),
-                    fontSize = 12.sp,
+                    listOf(dist, street).filter { it.isNotBlank() }.joinToString(" · "),
+                    fontSize = 14.sp,
                     color = colors.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -658,13 +639,21 @@ private fun PickPlaceOnMapScreen(
     var recenterLat by remember { mutableDoubleStateOf(initialLat) }
     var recenterLon by remember { mutableDoubleStateOf(initialLon) }
 
+    val atResult = initialAddress != null && ArrivalEngine.haversineMeters(
+        initialLat, initialLon, centerLat, centerLon) < 2.0
     LaunchedEffect(centerLat, centerLon, dragging) {
         if (dragging) return@LaunchedEffect
+        // Ignore map initialization and camera rounding at the selected pin.
+        if (atResult) {
+            address = initialAddress
+            lookingUp = false
+            return@LaunchedEffect
+        }
         address = null
         lookingUp = true
         delay(250)
         address = withContext(Dispatchers.IO) {
-            lookupAddress(context.applicationContext, centerLat, centerLon)
+            lookupAddress(context.applicationContext, centerLat, centerLon)?.let(::cleanPlaceAddress)
         }
         lookingUp = false
     }
@@ -724,7 +713,7 @@ private fun PickPlaceOnMapScreen(
                     shape = CircleShape,
                     color = Coral,
                     border = BorderStroke(3.dp, Color.White),
-                    shadowElevation = 8.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier.size(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -760,10 +749,10 @@ private fun PickPlaceOnMapScreen(
                     Icon(Iconsax.Outline.ArrowLeft2, "Back", tint = colors.onSurface, modifier = Modifier.size(22.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(existing?.label ?: "Locate on map", maxLines=1,overflow=TextOverflow.Ellipsis,style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(existing?.label ?: if (atResult) initialName else "Locate on map", maxLines=2,overflow=TextOverflow.Ellipsis,style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
                         if (mapFailed) "Map unavailable. Go back and retry." else if(existing!=null) "Saved place · ${existing.radiusMeters.toInt()} m" else if (dragging) "Release to place pin…" else "Move the map under the pin",
-                        fontSize = 12.sp,
+                        fontSize = 14.sp,
                         color = colors.onSurfaceVariant,
                     )
                 }
@@ -818,8 +807,6 @@ private fun PickPlaceOnMapScreen(
                         },
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         if (existing!=null) "Saved by ${existing.createdByName} · ${existing.radiusMeters.toInt()} m area" else "Your circle will see this place.",
@@ -848,7 +835,7 @@ private fun PickPlaceOnMapScreen(
                             Text(
                                 preset,
                                 Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                fontSize = 12.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
@@ -858,9 +845,9 @@ private fun PickPlaceOnMapScreen(
                 // Place name field + radius selector
                 FamField(
                     value = placeName,
-                    onValueChange = { placeName = it.take(32) },
+                    onValueChange = { placeName = it },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
+                    singleLine = false, maxLines = 3,
                     label = { Text("Place name") },
                 )
 
@@ -869,7 +856,7 @@ private fun PickPlaceOnMapScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Radius", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.onSurfaceVariant)
+                    Text("Alert radius", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.onSurfaceVariant)
                     listOf(100.0, 150.0, 250.0, 500.0).forEach { r ->
                         val active = radiusMeters == r
                         Surface(
@@ -888,7 +875,7 @@ private fun PickPlaceOnMapScreen(
                     }
                 }
 
-                errorMsg?.let { Text(it, color = colors.error, fontSize = 12.sp) }
+                errorMsg?.let { Text(it, color = colors.error, fontSize = 14.sp) }
 
                 Button(
                     onClick = {

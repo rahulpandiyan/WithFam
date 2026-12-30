@@ -170,12 +170,19 @@ private fun locality(pin: Pin): String? {
     var origin by remember(pin.subject) { mutableStateOf<Pin?>(null) }
     val latest by rememberUpdatedState(pin)
     LaunchedEffect(pin.subject) {
-        if (!Geocoder.isPresent()) return@LaunchedEffect
         snapshotFlow { latest }.collect { p ->
             val previous = origin
             if (previous != null && separation(previous, p) < 50 && address != null) return@collect
             origin = p
-            address = withContext(Dispatchers.IO) { lookup(context, p) }
+            val rev = mapplsReverseGeocode(p.lat, p.lon)
+            val richMappls = rev?.let { it.shortArea ?: it.formattedAddress }?.takeIf { addr ->
+                addr.count { it == ',' } >= 2
+            }
+            address = richMappls ?: if (Geocoder.isPresent()) {
+                withContext(Dispatchers.IO) { lookup(context, p) }
+            } else {
+                rev?.formattedAddress
+            }
             delay(30000)
         }
     }
@@ -231,11 +238,11 @@ internal fun BatteryGaugeIcon(
     outlineColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     val pct = percent.coerceIn(0, 100)
+    // Color strictly by battery percentage even while charging (<=20% red, 21–40% amber, >40% green).
     val fillColor = when {
-        charging -> Color(0xFF16A34A)
         pct <= BatteryHealth.LOW_THRESHOLD_PERCENT -> Color(0xFFDC2626)
         pct <= 40 -> Color(0xFFD97706)
-        else -> Color(0xFF1F9D55)
+        else -> Color(0xFF16A34A)
     }
     androidx.compose.foundation.Canvas(modifier) {
         val capW = 2.dp.toPx()
@@ -287,7 +294,7 @@ internal fun BatteryGaugeIcon(
                 close()
             }
             drawPath(bolt, Color.White, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6.dp.toPx()))
-            drawPath(bolt, Color(0xFF15803D))
+            drawPath(bolt, fillColor)
         }
     }
 }
@@ -372,7 +379,7 @@ fun MemberRow(
     }
     val detail = pin.sheetMovement(age, matchedPlace).orEmpty()
     val colors = MaterialTheme.colorScheme
-    val rowBg = if (selected) colors.primaryContainer else colors.surface
+    val rowBg = if (selected) colors.primaryContainer else WithFamTheme.colors.sheetSurface
     val isDark = WithFamTheme.isDark
     val accent = if (person.id == "self") (if (isDark) Color(0xFF8C527D) else Color(0xFF46273F)) else Color(0xFFFF596A)
     val iconTint = if (person.id == "self") (if (isDark) Color(0xFFE0B8D6) else Color(0xFF46273F)) else (if (isDark) Color(0xFFFF8595) else Color(0xFFBC2348))
@@ -383,7 +390,7 @@ fun MemberRow(
         color = rowBg,
     ) {
         Row(
-            Modifier.padding(start = 0.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            Modifier.padding(start = 8.dp, top = 10.dp, bottom = 10.dp, end = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -404,10 +411,16 @@ fun MemberRow(
                     Box(
                         Modifier
                             .size(7.dp)
-                            .background(if (fresh) Color(0xFF1F9D55) else Color(0xFFD97706), CircleShape)
+                            .background(if (fresh) WithFamTheme.colors.statusLive else WithFamTheme.colors.statusWarning, CircleShape)
                     )
                 }
                 if (detail.isNotEmpty() && detail != "Stopped") Text(detail,style=MaterialTheme.typography.labelMedium)
+                val traffic = remember(pin.lat, pin.lon, pin.speed, pin.travel, age, matchedPlace) {
+                    assessTraffic(pin, age, matchedPlace != null)
+                }
+                if (traffic != null) {
+                    TrafficBadgePill(traffic, modifier = Modifier.padding(top = 1.dp))
+                }
                 val primaryLine = matchedPlace?.let { "At ${it.label}" } ?: address
                 if (primaryLine != null) {
                     Text(

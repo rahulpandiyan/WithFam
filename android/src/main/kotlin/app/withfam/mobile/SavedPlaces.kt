@@ -176,9 +176,9 @@ fun SavedPlacesCard(
 
                 FamField(
                     value = label,
-                    onValueChange = { label = it.take(32) },
+                    onValueChange = { label = it },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
+                    singleLine = false, maxLines = 3,
                     label = { Text("Place name") },
                 )
 

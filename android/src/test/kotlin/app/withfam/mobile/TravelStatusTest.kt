@@ -73,4 +73,20 @@ class TravelStatusTest {
         assertEquals("Walking",pin.travelLabel(0))
         assertEquals("Walking · 5 km/h · E",pin.sheetMovement(0,null,true))
     }
+    @Test fun resetAllowsImmediateNextTripAndNoisyFixesPreserveIdleTimer() {
+        val t=TripDetector()
+        assertFalse(t.observe(1000,9.0,5f,null))
+        assertTrue(t.observe(7000,9.0,5f,null))
+        // Start stopping at 10s, experience a noisy indoor fix at 90s, then confirm stop at 195s.
+        assertTrue(t.observe(10000,0.0,5f,null))
+        assertTrue(t.observe(90000,null,60f,null))
+        assertFalse(t.observe(195000,0.0,5f,null))
+        // Start another trip, reset manually, and verify it restarts immediately.
+        assertFalse(t.observe(200000,9.0,5f,null))
+        assertTrue(t.observe(206000,9.0,5f,null))
+        t.reset()
+        assertFalse(t.travelling)
+        assertFalse(t.observe(207000,9.0,5f,null))
+        assertTrue(t.observe(213000,9.0,5f,null))
+    }
 }

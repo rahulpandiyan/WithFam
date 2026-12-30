@@ -80,12 +80,12 @@ internal fun SequentialPermissionSheet(
         AccessStep.Location -> "Precise location" to when {
             !deviceOn -> "Location is off on your phone. Turn it on to see your pin."
             approximate && !precise -> "Choose precise location for sharing and arrival alerts."
-            else -> "See your pin and compare distances in Nearby."
+            else -> "See yourself on the map and how far away your family is."
         }
         AccessStep.Background -> "Background location" to
             "Choose Allow all the time to keep sharing when the app is closed."
         AccessStep.Alerts -> "Notifications" to "Get SOS, arrival and low battery alerts from your circle."
-        AccessStep.Motion -> "Physical activity" to "Detect trips and use GPS less often when you’re still."
+        AccessStep.Motion -> "Physical activity" to "Recognize trips and save battery when you’re still."
         AccessStep.Battery -> "Battery settings" to "Allow background use so updates don’t pause or arrive late."
     }
 
@@ -322,7 +322,7 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
         }
     }) { pad ->
         Column(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(
-            listOf(WithFamTheme.colors.heroStart,colors.surface),endY=650f))
+            listOf(WithFamTheme.colors.heroStart,colors.surface),endY=with(androidx.compose.ui.platform.LocalDensity.current) { 184.dp.toPx() }))
             .padding(pad).verticalScroll(rememberScrollState()).padding(horizontal=20.dp,vertical=6.dp)) {
             Row(verticalAlignment=Alignment.CenterVertically) {
                 if(!firstRun) IconButton(done) { Icon(Iconsax.Outline.ArrowLeft2,"Back") }
@@ -335,11 +335,11 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Text(if(firstRun) "Set up this phone" else "App permissions",style=MaterialTheme.typography.headlineMedium)
+            Text(if(firstRun) "Choose what to allow" else "App permissions",style=MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(6.dp))
             if(firstRun || sharing) Text(when {
                 sharing -> "Precise location and notifications are required for sharing with your circle."
-                firstRun -> "Choose what to allow. Your location is shared only with your family circle."
+                firstRun -> "You can change these choices later in Settings."
                 else -> "Tap an option to change it. You can review these settings at any time."
             },style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
@@ -359,7 +359,7 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
                     AccessStep.Location -> "Precise location" to when {
                         !deviceOn -> "Location is off on your phone. Turn it on to see your pin."
                         approximate && !precise -> "Choose precise location for sharing and arrival alerts."
-                        else -> "See your pin and compare distances in Nearby."
+                        else -> "See yourself on the map and how far away your family is."
                     }
                     AccessStep.Background -> "Background location" to when {
                         blocked -> "Allow precise location first to share when the app is closed."
@@ -367,7 +367,7 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
                         else -> "Choose Allow all the time to keep sharing when the app is closed."
                     }
                     AccessStep.Alerts -> "Notifications" to "Get SOS, arrival and low battery alerts from your circle."
-                    AccessStep.Motion -> "Physical activity" to "Detect trips and use GPS less often when you’re still."
+                    AccessStep.Motion -> "Physical activity" to "Recognize trips and save battery when you’re still."
                     AccessStep.Battery -> "Battery settings" to if (enabled)
                         "WithFam can run in the background without battery optimization."
                         else "Optional. If updates arrive late, allow background use. This may use more battery."
@@ -456,7 +456,7 @@ private fun AccessRow(art:Int,title:String,why:String,action:String,enabled:Bool
     val colors=MaterialTheme.colorScheme
     Row(Modifier.fillMaxWidth().clickable(enabled=!blocked,onClick=onClick).padding(vertical=10.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(15.dp)) {
-        Image(painterResource(art),null,Modifier.width(84.dp).height(88.dp)
+        Image(painterResource(art),null,Modifier.width(72.dp).height(76.dp)
             .background(if(WithFamTheme.isDark) androidx.compose.ui.graphics.Color(0xFFFFF4F0) else androidx.compose.ui.graphics.Color.Transparent, MaterialTheme.shapes.medium)
             .padding(3.dp))
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(5.dp)) {
@@ -467,7 +467,7 @@ private fun AccessRow(art:Int,title:String,why:String,action:String,enabled:Bool
                 blocked -> colors.surfaceVariant
                 else -> Coral
             }) {
-                Text(action,Modifier.padding(horizontal=15.dp,vertical=5.dp),style=MaterialTheme.typography.labelMedium,
+                Text(action,Modifier.padding(horizontal=16.dp,vertical=7.dp),style=MaterialTheme.typography.labelMedium,
                     color=if(enabled || blocked) colors.onSurface else Ink)
             }
         }

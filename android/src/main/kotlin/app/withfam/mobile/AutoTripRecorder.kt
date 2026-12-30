@@ -69,6 +69,7 @@ class AutoTripTracker(
     private var lastLat = 0.0
     private var lastLon = 0.0
     private var hasLastPoint = false
+    private var lastMovedElapsed = -1L
 
     fun observe(
         elapsedMillis: Long,
@@ -80,7 +81,20 @@ class AutoTripTracker(
         travel: Travel?,
         placeLabel: String?,
     ): AutoTripEvent? {
-        if (accuracyMeters !in 0.1f..40f) return null
+        val currentBefore = activeTrip
+        if (accuracyMeters !in 0.1f..40f) {
+            // While indoors at a saved place or getting prolonged noisy/low-accuracy fixes,
+            // don't record bad points — just end the trip once stationary long enough.
+            if (currentBefore != null && lastMovedElapsed >= 0L) {
+                val idleMs = elapsedMillis - lastMovedElapsed
+                val atSavedPlace = placeLabel != null && idleMs >= 180_000L
+                val prolongedNoisy = accuracyMeters in 0.1f..100f && idleMs >= 300_000L
+                if (atSavedPlace || prolongedNoisy) {
+                    return finishInternal(wallTimeMillis, placeLabel)
+                }
+            }
+            return null
+        }
         val validSpeed = speedMps?.takeIf { it in 0.0..75.0 }
         val speedKmh = cleanSpeedKmh(validSpeed, accuracyMeters)
 
@@ -135,6 +149,7 @@ class AutoTripTracker(
             lastLat = lat
             lastLon = lon
             hasLastPoint = true
+            lastMovedElapsed = elapsedMillis
             return AutoTripEvent.Started(started)
         }
 
@@ -143,6 +158,9 @@ class AutoTripTracker(
             val stepMeters = if (hasLastPoint) ArrivalEngine.haversineMeters(lastLat, lastLon, lat, lon) else 0.0
             // Ignore obvious GPS jumps > 1.5 km in a single update and tiny jitter < 3 m.
             val acceptedStep = if (stepMeters in 3.0..1500.0) stepMeters else 0.0
+            if ((validSpeed != null && validSpeed >= 2.0) || acceptedStep >= minPointSpacingMeters) {
+                lastMovedElapsed = elapsedMillis
+            }
             val nextPoints = if (
                 current.points.isEmpty() ||
                 ArrivalEngine.haversineMeters(
@@ -172,6 +190,16 @@ class AutoTripTracker(
                 lastLon = lon
                 hasLastPoint = true
             }
+            // Auto-finish faster once stopped inside a saved place (e.g. College/Home/Office)
+            // or after prolonged missing speed fixes so trips never get stuck open indoors.
+            if (lastMovedElapsed >= 0L) {
+                val idleMs = elapsedMillis - lastMovedElapsed
+                val stoppedAtPlace = placeLabel != null && (validSpeed == null || validSpeed < 2.0) && idleMs >= 120_000L
+                val missingSpeedIdle = validSpeed == null && idleMs >= 300_000L
+                if (stoppedAtPlace || missingSpeedIdle) {
+                    return finishInternal(wallTimeMillis, placeLabel)
+                }
+            }
             return AutoTripEvent.Updated(updated)
         }
 
@@ -183,7 +211,11 @@ class AutoTripTracker(
     }
 
     fun finishNow(wallTimeMillis: Long, placeLabel: String? = null): AutoTripEvent.Finished? {
-        if (activeTrip == null) return null
+        if (activeTrip == null) {
+            detector.reset()
+            lastMovedElapsed = -1L
+            return null
+        }
         return finishInternal(wallTimeMillis, placeLabel)
     }
 
@@ -193,6 +225,10 @@ class AutoTripTracker(
         candidateStartTime = null
         candidatePeak = 0
         hasLastPoint = false
+        lastMovedElapsed = -1L
+        // Reset detector so leaving this place immediately starts a fresh trip
+        // instead of staying stuck with detector.travelling == true.
+        detector.reset()
         val finished = current.copy(
             endedAt = max(wallTimeMillis, current.startedAt + 1000L),
             endPlace = placeLabel ?: current.endPlace,
@@ -236,24 +272,44 @@ class AutoTripTracker(
     }
 }
 
-/** Encrypted on-device storage for recent automatically detected trips (last 15). */
+/** Keep trips from the last 30 days only; older trips are pruned automatically. */
+const val TRIP_RETENTION_DAYS: Long = 30L
+const val TRIP_RETENTION_MILLIS: Long = TRIP_RETENTION_DAYS * 24L * 60L * 60L * 1000L
+
+internal fun pruneTripsOlderThan30Days(
+    trips: List<AutoTrip>,
+    nowMillis: Long = System.currentTimeMillis(),
+    maxTrips: Int = 120,
+): List<AutoTrip> {
+    val cutoff = nowMillis - TRIP_RETENTION_MILLIS
+    return trips
+        .filter { (it.endedAt ?: it.startedAt) >= cutoff }
+        .sortedByDescending { it.startedAt }
+        .take(maxTrips)
+}
+
+/** Encrypted on-device storage for automatically detected trips (last 30 days). */
 object AutoTripStore {
     private const val PREF_KEY = "wf_auto_trips_json"
-    private const val MAX_TRIPS = 15
+    private const val MAX_TRIPS = 120
 
-    fun load(context: Context): List<AutoTrip> {
+    fun load(context: Context, nowMillis: Long = System.currentTimeMillis()): List<AutoTrip> {
         val raw = runCatching {
             EncryptedCheckInQueueStore(context).preferences.getString(PREF_KEY, null)
         }.getOrNull() ?: return emptyList()
-        return runCatching {
+        val decoded = runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { i -> decode(arr.getJSONObject(i)) }
         }.getOrDefault(emptyList())
+        val pruned = pruneTripsOlderThan30Days(decoded, nowMillis, MAX_TRIPS)
+        if (pruned.size != decoded.size) save(context, pruned, nowMillis)
+        return pruned
     }
 
-    fun save(context: Context, trips: List<AutoTrip>) {
+    fun save(context: Context, trips: List<AutoTrip>, nowMillis: Long = System.currentTimeMillis()) {
+        val pruned = pruneTripsOlderThan30Days(trips, nowMillis, MAX_TRIPS)
         val arr = JSONArray()
-        trips.take(MAX_TRIPS).forEach { arr.put(encode(it)) }
+        pruned.forEach { arr.put(encode(it)) }
         runCatching {
             EncryptedCheckInQueueStore(context).preferences
                 .edit()
@@ -262,9 +318,13 @@ object AutoTripStore {
         }
     }
 
-    fun prepend(context: Context, trip: AutoTrip): List<AutoTrip> {
-        val next = (listOf(trip) + load(context).filterNot { it.id == trip.id }).take(MAX_TRIPS)
-        save(context, next)
+    fun prepend(context: Context, trip: AutoTrip, nowMillis: Long = System.currentTimeMillis()): List<AutoTrip> {
+        val next = pruneTripsOlderThan30Days(
+            listOf(trip) + load(context, nowMillis).filterNot { it.id == trip.id },
+            nowMillis,
+            MAX_TRIPS,
+        )
+        save(context, next, nowMillis)
         return next
     }
 

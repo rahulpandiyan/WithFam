@@ -75,6 +75,8 @@ fun MemberDetailOverlay(
     memberIndex: Int = 0,
     memberCount: Int = 1,
     onSwipeMember: ((Int) -> Unit)? = null,
+    onRouteEstimate: (RouteTrafficEstimate?) -> Unit = {},
+    onViewRoute: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val dark = WithFamTheme.isDark
@@ -82,7 +84,7 @@ fun MemberDetailOverlay(
     val isSelf = person.id == "self"
 
     val wfColors = WithFamTheme.colors
-    val sheetBg = wfColors.sheetSurface
+    val sheetBg = colors.surface
     val cardBg = wfColors.cardSurface
     val glass = wfColors.glassSurface
     val border = wfColors.glassBorder
@@ -97,9 +99,46 @@ fun MemberDetailOverlay(
     var savingPlace by remember { mutableStateOf(false) }
     var savedMsg by remember { mutableStateOf<String?>(null) }
     var savedIsError by remember { mutableStateOf(false) }
+    var routeEstimate by remember(person.id) { mutableStateOf<RouteTrafficEstimate?>(null) }
+    var elocPin by remember(pin.lat, pin.lon) { mutableStateOf<String?>(null) }
+    var routeStops by remember(person.id) { mutableStateOf<List<RoutePoiItem>>(emptyList()) }
 
     val matchedPlace = remember(m.places, pin.lat, pin.lon) {
         m.matchPlace(pin.lat, pin.lon)
+    }
+    val memberUidForRoute = if (isSelf) m.currentUid else person.id
+    var manualDestId by remember(person.id) { mutableStateOf<String?>(null) }
+    var routePickerOpen by remember(person.id) { mutableStateOf(false) }
+    val otherPlaces = remember(m.places, matchedPlace) {
+        m.places.filter { it.id != matchedPlace?.id }
+    }
+    val targetDestPlace = remember(m.places, m.lateArrivalAlerts, matchedPlace, memberUidForRoute, manualDestId, pin.lat, pin.lon) {
+        val manual = manualDestId?.let { id -> m.places.firstOrNull { it.id == id && it.id != matchedPlace?.id } }
+        val latePlaceId = m.lateArrivalAlerts.firstOrNull { it.pattern.subject == memberUidForRoute }?.pattern?.placeId
+        val fromLate = latePlaceId?.let { id -> m.places.firstOrNull { it.id == id && it.id != matchedPlace?.id } }
+        val homeFallback = m.places.firstOrNull {
+            it.label.equals("Home", ignoreCase = true) && it.id != matchedPlace?.id
+        }
+        // Only auto-route to an overdue late-arrival place or back to Home.
+        // Never draw an unsolicited route away from Home to another saved place.
+        val chosen = manual ?: fromLate ?: homeFallback
+        chosen?.takeIf {
+            ArrivalEngine.haversineMeters(pin.lat, pin.lon, it.lat, it.lon) > maxOf(it.radiusMeters + 150.0, 250.0)
+        }
+    }
+    LaunchedEffect(person.id, targetDestPlace?.id, (pin.lat * 400).roundToInt(), (pin.lon * 400).roundToInt()) {
+        val dest = targetDestPlace
+        if (dest == null || age > 900) {
+            routeEstimate = null
+            onRouteEstimate(null)
+            return@LaunchedEffect
+        }
+        val est = fetchRouteTraffic(pin.lat, pin.lon, dest.lat, dest.lon, dest.label)
+        routeEstimate = est
+        onRouteEstimate(est)
+    }
+    DisposableEffect(person.id) {
+        onDispose { onRouteEstimate(null) }
     }
     val arrivedAt = remember(m.events, matchedPlace, person.id, pin.lat, pin.lon, pin.time, pin.speed) {
         m.staySince(person.id, pin, matchedPlace)
@@ -107,10 +146,25 @@ fun MemberDetailOverlay(
     val canRemoveMatched = matchedPlace != null && m.currentUid != null && matchedPlace.createdBy == m.currentUid
 
     LaunchedEffect(pin.lat, pin.lon) {
-        fullAddress = withContext(Dispatchers.IO) {
+        val rev = mapplsReverseGeocode(pin.lat, pin.lon)
+        elocPin = rev?.mapplsPin
+        val mapplsAddr = rev?.formattedAddress?.takeIf { addr -> addr.count { it == ',' } >= 3 }
+        fullAddress = mapplsAddr ?: withContext(Dispatchers.IO) {
             lookupAddress(context.applicationContext, pin.lat, pin.lon)
-        }
+        } ?: rev?.formattedAddress
         addressLoaded = true
+    }
+
+    LaunchedEffect(routeEstimate?.encodedGeometry) {
+        val geom = routeEstimate?.encodedGeometry.orEmpty()
+        if (geom.isBlank()) {
+            routeStops = emptyList()
+            return@LaunchedEffect
+        }
+        val fuel = mapplsPoiAlongRoute(geom, "TRNPMP", "Fuel", bufferMeters = 500, limit = 2)
+        val hosp = mapplsPoiAlongRoute(geom, "HLTHSP", "Hospital", bufferMeters = 600, limit = 2)
+            .ifEmpty { mapplsPoiAlongRoute(geom, "HSP", "Hospital", bufferMeters = 600, limit = 2) }
+        routeStops = (hosp + fuel).take(3)
     }
 
     val coords = remember(pin.lat, pin.lon) { String.format(Locale.US, "%.5f, %.5f", pin.lat, pin.lon) }
@@ -207,7 +261,7 @@ fun MemberDetailOverlay(
                         style = MaterialTheme.typography.titleMedium,
                         fontSize = 16.sp,
                     )
-                    Text(freshnessLabel, fontSize = 12.sp, color = if(fresh) colors.onSurfaceVariant else wfColors.statusWarning)
+                    Text(freshnessLabel, style = MaterialTheme.typography.bodySmall, color = if(fresh) colors.onSurfaceVariant else wfColors.statusWarning)
                 }
                 Surface(
                     onClick = onRefresh,
@@ -339,19 +393,22 @@ fun MemberDetailOverlay(
                             )
                             Box(
                                 Modifier.size(9.dp).background(
-                                    if (fresh) Color(0xFF1F9D55) else Color(0xFFD97706),
+                                    if (fresh) wfColors.statusLive else wfColors.statusWarning,
                                     CircleShape,
                                 )
                             )
                             pin.battery?.let { pct ->
-                                val charging = pin.charging==true
-                                val low = !charging && pct <= BatteryHealth.LOW_THRESHOLD_PERCENT
+                                val charging = pin.charging == true
+                                val levelColor = when {
+                                    pct <= BatteryHealth.LOW_THRESHOLD_PERCENT -> Color(0xFFDC2626)
+                                    pct <= 40 -> Color(0xFFD97706)
+                                    else -> Color(0xFF16A34A)
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = if (charging) Color(0xFFDCFCE7) else if (low) Color(0xFFFEE2E2) else cardBg,
-                                    border = BorderStroke(1.dp, if (low) Color(0xFFDC2626) else border),
+                                    color = levelColor.copy(alpha = if (WithFamTheme.isDark) 0.20f else 0.12f),
+                                    border = BorderStroke(1.dp, levelColor.copy(alpha = 0.45f)),
                                 ) {
-                                    val bColor = if (charging) Color(0xFF166534) else if (low) Color(0xFFB91C1C) else colors.onSurface
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -361,13 +418,13 @@ fun MemberDetailOverlay(
                                             percent = pct,
                                             charging = charging,
                                             modifier = Modifier.size(width = 20.dp, height = 11.dp),
-                                            outlineColor = bColor,
+                                            outlineColor = levelColor,
                                         )
                                         Text(
                                             if (charging) "$pct% charging" else "$pct%",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = bColor,
+                                            color = levelColor,
                                         )
                                     }
                                 }
@@ -378,7 +435,7 @@ fun MemberDetailOverlay(
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                matchedPlace?.let { "At ${it.label}" }
+                                matchedPlace?.let { if (fresh) "At ${it.label}" else "Last seen at ${it.label}" }
                                     ?: fullAddress
                                     ?: if (addressLoaded) "Address unavailable" else "Looking up address…",
                                 style = MaterialTheme.typography.titleMedium,
@@ -386,7 +443,7 @@ fun MemberDetailOverlay(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            if (arrivedAt != null) {
+                            if (arrivedAt != null && fresh) {
                                 Text(
                                     formatSinceTime(arrivedAt),
                                     fontSize = 13.5.sp,
@@ -405,18 +462,69 @@ fun MemberDetailOverlay(
                             Text(
                                 buildString {
                                     if (fullAddress == null && matchedPlace == null && addressLoaded) append("$coords · ")
-                                    append("Accurate to about ${pin.accuracy.roundToInt()} m")
+                                    append("Within about ${pin.accuracy.roundToInt()} m")
                                     distanceText?.let { append(" · $it away") }
                                 },
                                 fontSize = 12.sp,
                                 color = colors.onSurfaceVariant,
                             )
+                            elocPin?.let { code ->
+                                var elocCopied by remember(code) { mutableStateOf(false) }
+                                Surface(
+                                    onClick = {
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("WithFam eLoc", code))
+                                        elocCopied = true
+                                    },
+                                    shape = CircleShape,
+                                    color = colors.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, border),
+                                ) {
+                                    Text(
+                                        if (elocCopied) "eLoc copied: $code" else "eLoc: $code · Tap to copy",
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            }
                             if (movement != null) {
-                                Text(
-                                    movement,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
+                                val modeAnim = remember(pin.travel, pin.speed, age) {
+                                    travelAnimationRes(pin.travel ?: Travel.estimate(pin.speed))
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Coral.copy(alpha = if (WithFamTheme.isDark) 0.18f else 0.10f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(
+                                            start = if (modeAnim != null) 4.dp else 10.dp,
+                                            end = 10.dp,
+                                            top = 2.dp,
+                                            bottom = 2.dp,
+                                        ),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        if (modeAnim != null) {
+                                            TravelModeStaticIcon(drawableRes = modeAnim, size = 26.dp)
+                                        }
+                                        Text(
+                                            movement,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                            val traffic = remember(pin.lat, pin.lon, pin.speed, pin.travel, age, matchedPlace) {
+                                assessTraffic(pin, age, matchedPlace != null)
+                            }
+                            if (traffic != null) {
+                                Spacer(Modifier.height(2.dp))
+                                TrafficBadgePill(traffic)
                             }
                         }
 
@@ -427,7 +535,7 @@ fun MemberDetailOverlay(
                             subtitle = if (matchedPlace != null) {
                                 "Added by ${if (canRemoveMatched) "you" else matchedPlace.createdByName} · ${matchedPlace.radiusMeters.toInt()} m zone"
                             } else {
-                                "Give this spot a name your circle will see."
+                                "Share this spot with your circle."
                             },
                             cardBg = cardBg,
                             border = border,
@@ -462,9 +570,9 @@ fun MemberDetailOverlay(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         FamField(
                                             value = placeName,
-                                            onValueChange = { placeName = it.take(32) },
+                                            onValueChange = { placeName = it },
                                             modifier = Modifier.weight(1f),
-                                            singleLine = true,
+                                            singleLine = false, maxLines = 3,
                                             label = { Text("Place name") },
                                         )
                                         Button(
@@ -506,7 +614,130 @@ fun MemberDetailOverlay(
                         val uid = if (isSelf) m.currentUid else person.id
                         val memberLateAlerts = m.lateArrivalAlerts.filter { it.pattern.subject == uid }
                         if (memberLateAlerts.isNotEmpty()) {
-                            LateArrivalsCard(memberLateAlerts, m.family?.people.orEmpty())
+                            LateArrivalsCard(
+                                alerts = memberLateAlerts,
+                                members = m.family?.people.orEmpty(),
+                                pins = m.pins + listOfNotNull(pin.takeIf { isSelf }),
+                                places = m.places,
+                            )
+                        }
+
+                        // Optional manual destination picker ("Check route to…") so users can
+                        // check traffic to any saved place without auto-routing away from Home.
+                        if (otherPlaces.isNotEmpty()) {
+                            Box {
+                                Surface(
+                                    onClick = { routePickerOpen = true },
+                                    shape = RoundedCornerShape(50),
+                                    color = colors.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, border),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(Iconsax.Outline.Routing, null, Modifier.size(15.dp), tint = Coral)
+                                        Text(
+                                            if (manualDestId != null && targetDestPlace != null) "Route to ${targetDestPlace.label} · Change"
+                                            else "Check route to…",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.onSurface,
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = routePickerOpen,
+                                    onDismissRequest = { routePickerOpen = false },
+                                ) {
+                                    otherPlaces.forEach { place ->
+                                        DropdownMenuItem(
+                                            text = { Text(place.label) },
+                                            onClick = {
+                                                manualDestId = place.id
+                                                routePickerOpen = false
+                                            },
+                                        )
+                                    }
+                                    if (manualDestId != null) {
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Clear route", color = colors.error) },
+                                            onClick = {
+                                                manualDestId = null
+                                                routePickerOpen = false
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Real Mappls Traffic ETA & multi-segment congestion card
+                        routeEstimate?.let { est ->
+                            RouteTrafficCard(
+                                estimate = est,
+                                onViewRoute = {
+                                    snapDetail(false)
+                                    onViewRoute()
+                                },
+                            )
+                            if (routeStops.isNotEmpty()) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = colors.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, border),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            "Along this route",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        routeStops.forEach { stop ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        val coords = String.format(Locale.US, "%.6f,%.6f", stop.lat, stop.lon)
+                                                        val dirUri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$coords")
+                                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, dirUri)) }
+                                                    }
+                                                    .padding(vertical = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    stop.categoryLabel,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Coral,
+                                                )
+                                                Text(
+                                                    stop.name,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                stop.distanceMeters?.let { dist ->
+                                                    Text(
+                                                        formatRouteDistance(dist.toDouble()),
+                                                        fontSize = 11.sp,
+                                                        color = colors.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // Action Card 2: Automatic rides & trip history
@@ -630,7 +861,7 @@ private fun DetailRowCard(
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = colors.onSurface)
-                Text(subtitle, fontSize = 12.5.sp, color = colors.onSurfaceVariant)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
     }
@@ -650,10 +881,10 @@ private fun ActionPill(
         shape = RoundedCornerShape(50),
         color = bg,
         border = BorderStroke(1.dp, border),
-        shadowElevation = 2.dp,
+        shadowElevation = 1.dp,
     ) {
         Row(
-            Modifier.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
@@ -689,4 +920,39 @@ private fun SmallCanvasIcon(kind: String, tint: Color) {
         tint = tint,
         modifier = Modifier.size(20.dp),
     )
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun MissingLocationSheet(
+    person: Person,
+    busy: Boolean,
+    refreshFailed: Boolean,
+    refresh: () -> Unit,
+    close: () -> Unit,
+) {
+    val self = person.id == "self"
+    androidx.compose.material3.ModalBottomSheet(
+        onDismissRequest = close,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (self) Text("Your location", style = MaterialTheme.typography.titleLarge)
+            else ContactLine(person)
+            Text(
+                when {
+                    refreshFailed -> "Couldn’t update the map. Check your connection and try again."
+                    self -> "Waiting for this phone to find your location."
+                    !person.sharesLocation -> "Location sharing is off for this member."
+                    else -> "Waiting for a new location from ${person.name}. Their pin will appear when it arrives."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Primary(if (busy) "Refreshing…" else "Refresh map", !busy, refresh)
+        }
+    }
 }

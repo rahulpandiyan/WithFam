@@ -289,6 +289,7 @@ internal fun createAvatarPinBitmap(
     charging: Boolean = false,
     selected: Boolean = false,
     context: Context? = null,
+    showStaticTravelBadge: Boolean = true,
 ): Bitmap {
     val dp = { v: Float -> v * density }
     val outerR = dp(if (selected) 36f else 26f)
@@ -298,13 +299,14 @@ internal fun createAvatarPinBitmap(
     val trimmedPlace = placeLabel?.trim()?.takeIf { it.isNotEmpty() }?.let {
         if (it.length > 16) it.take(15).trimEnd() + "…" else it
     }
-    val showTravelBadge = !isStale && activity != null && activity != Travel.STILL.badge
+    val hasTravel = !isStale && activity != null && activity != Travel.STILL.badge
+    val showTravelBadge = showStaticTravelBadge && hasTravel
     val showPlaceBadge = trimmedPlace != null
     val label = when {
         isStale && trimmedPlace != null -> "$trimmedPlace · Last known"
         isStale -> "Last known"
         trimmedPlace != null -> trimmedPlace
-        showTravelBadge -> activity
+        hasTravel -> activity
         else -> null
     }
     val badgeH = if (label != null) dp(if (selected) 23f else 20f) else 0f
@@ -318,7 +320,7 @@ internal fun createAvatarPinBitmap(
         }
     } else null
     val pillW = if (label != null && subPaint != null) subPaint.measureText(label) + dp(if (selected) 16f else 13f) else 0f
-    val sideOverflow = if (showTravelBadge || showPlaceBadge) dp(if (selected) 15f else 13f) else 0f
+    val sideOverflow = if (hasTravel || showPlaceBadge) dp(if (selected) 15f else 13f) else 0f
     val minPinWidth = (outerR + shadowPad + sideOverflow) * 2
     val width = if (label != null) max(minPinWidth, pillW + dp(10f)).toInt() else minPinWidth.toInt()
     // Keep the tip anchored at the measured coordinate as the label changes.
@@ -393,45 +395,80 @@ internal fun createAvatarPinBitmap(
     }
 
     // Small opt-in battery icon badge at bottom-left corner of pin (PRD FR-23).
+    // Always shows the battery shell with proportional fill colored by percentage
+    // (<=20% red, 21–40% amber, >40% green), plus a crisp bolt overlay when charging.
     if (!isSelf && batteryPercent != null && batteryPercent in 0..100) {
-        val low = batteryPercent <= BatteryHealth.LOW_THRESHOLD_PERCENT
+        val pct = batteryPercent.coerceIn(0, 100)
+        val fillColor = when {
+            pct <= BatteryHealth.LOW_THRESHOLD_PERCENT -> Color.parseColor("#DC2626")
+            pct <= 40 -> Color.parseColor("#D97706")
+            else -> Color.parseColor("#16A34A")
+        }
         val bx = cx - outerR * 0.72f
         val by = cy + outerR * 0.62f
+        val bScale = if (selected) 1f else 0.80f
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (charging) Color.parseColor("#16804A") else if (low) Color.parseColor("#DC2626") else Color.WHITE
-            setShadowLayer(dp(2f), 0f, dp(1f), Color.argb(70, 0, 0, 0))
+            color = if (dark) Color.parseColor("#231725") else Color.WHITE
+            setShadowLayer(dp(2.5f), 0f, dp(1f), Color.argb(80, 0, 0, 0))
         }
-        val bScale = if (selected) 1f else 0.78f
-        canvas.drawCircle(bx, by, dp(11.5f * bScale), pillPaint)
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = fillColor
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.5f * bScale)
+        }
+        val pr = dp(12f * bScale)
+        canvas.drawCircle(bx, by, pr, pillPaint)
+        canvas.drawCircle(bx, by, pr - dp(0.75f * bScale), ringPaint)
+
+        val shellColor = if (dark) Color.WHITE else Color.parseColor("#231725")
+        val bPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = shellColor
+            style = Paint.Style.STROKE
+            strokeWidth = dp(1.35f * bScale)
+        }
+        val body = RectF(
+            bx - dp(4.5f * bScale),
+            by - dp(5.2f * bScale),
+            bx + dp(4.5f * bScale),
+            by + dp(6.0f * bScale),
+        )
+        canvas.drawRoundRect(body, dp(1.6f * bScale), dp(1.6f * bScale), bPaint)
+        // Battery top cap
+        canvas.drawRoundRect(
+            RectF(bx - dp(1.9f * bScale), by - dp(7.1f * bScale), bx + dp(1.9f * bScale), by - dp(5.2f * bScale)),
+            dp(0.8f * bScale),
+            dp(0.8f * bScale),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = shellColor },
+        )
+        // Proportional charge fill colored by battery percentage
+        val fillFrac = (pct / 100f).coerceIn(0.10f, 1f)
+        val innerPad = dp(1.4f * bScale)
+        val maxH = (body.height() - innerPad * 2f).coerceAtLeast(1f)
+        val fillTop = body.bottom - innerPad - maxH * fillFrac
+        canvas.drawRoundRect(
+            RectF(body.left + innerPad, fillTop, body.right - innerPad, body.bottom - innerPad),
+            dp(0.9f * bScale),
+            dp(0.9f * bScale),
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor },
+        )
+        // Crisp charging bolt overlay right on top of the battery when charging
         if (charging) {
-            val bolt=android.graphics.Path().apply {
-                moveTo(bx+dp(2.4f * bScale),by-dp(8f * bScale))
-                lineTo(bx-dp(5.2f * bScale),by+dp(1f * bScale))
-                lineTo(bx,by+dp(1f * bScale))
-                lineTo(bx-dp(2.4f * bScale),by+dp(8f * bScale))
-                lineTo(bx+dp(5.2f * bScale),by-dp(1f * bScale))
-                lineTo(bx,by-dp(1f * bScale))
+            val bolt = android.graphics.Path().apply {
+                moveTo(bx + dp(1.6f * bScale), by - dp(4.4f * bScale))
+                lineTo(bx - dp(3.0f * bScale), by + dp(0.7f * bScale))
+                lineTo(bx + dp(0.1f * bScale), by + dp(0.7f * bScale))
+                lineTo(bx - dp(1.6f * bScale), by + dp(4.8f * bScale))
+                lineTo(bx + dp(3.0f * bScale), by - dp(0.3f * bScale))
+                lineTo(bx - dp(0.1f * bScale), by - dp(0.3f * bScale))
                 close()
             }
-            canvas.drawPath(bolt,Paint(Paint.ANTI_ALIAS_FLAG).apply { color=Color.WHITE })
-        } else {
-            val bPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (low) Color.WHITE else Color.parseColor("#231725")
+            canvas.drawPath(bolt, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (dark) Color.parseColor("#231725") else Color.WHITE
                 style = Paint.Style.STROKE
-                strokeWidth = dp(1.4f * bScale)
-            }
-            val body = RectF(bx - dp(4.2f * bScale), by - dp(5.3f * bScale), bx + dp(4.2f * bScale), by + dp(5.9f * bScale))
-            canvas.drawRoundRect(body, dp(1.4f * bScale), dp(1.4f * bScale), bPaint)
-            // Battery cap
-            canvas.drawRect(bx - dp(1.8f * bScale), by - dp(7.0f * bScale), bx + dp(1.8f * bScale), by - dp(5.3f * bScale),
-                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bPaint.color })
-            // Charge fill level
-            val fillFrac = (batteryPercent / 100f).coerceIn(0.08f, 1f)
-            val fillTop = body.bottom - dp(1.3f * bScale) - (body.height() - dp(2.6f * bScale)) * fillFrac
-            canvas.drawRect(
-                body.left + dp(1.4f * bScale), fillTop, body.right - dp(1.4f * bScale), body.bottom - dp(1.3f * bScale),
-                Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (low) Color.WHITE else Color.parseColor("#1F9D55") },
-            )
+                strokeWidth = dp(2.0f * bScale)
+                strokeJoin = Paint.Join.ROUND
+            })
+            canvas.drawPath(bolt, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor })
         }
     }
 
@@ -934,7 +971,7 @@ private fun drawTravelIcon(
             canvas.drawLine(cx + r * 0.04f, cy - r * 0.18f, cx + r * 0.50f, cy + r * 0.06f, stroke)
             canvas.drawLine(cx + r * 0.04f, cy - r * 0.18f, cx - r * 0.42f, cy + r * 0.10f, stroke)
         }
-        Travel.CYCLE.badge, Travel.MOTO.badge -> {
+        Travel.CYCLE.badge, Travel.MOTO.badge, Travel.RIDE.badge -> {
             // Two wheels + frame
             canvas.drawCircle(cx - r * 0.52f, cy + r * 0.34f, r * 0.32f, stroke)
             canvas.drawCircle(cx + r * 0.52f, cy + r * 0.34f, r * 0.32f, stroke)
@@ -950,7 +987,7 @@ private fun drawTravelIcon(
             canvas.drawLine(cx - r * 0.38f, cy + r * 0.58f, cx - r * 0.52f, cy + r * 0.84f, stroke)
             canvas.drawLine(cx + r * 0.38f, cy + r * 0.58f, cx + r * 0.52f, cy + r * 0.84f, stroke)
         }
-        Travel.CAR.badge, Travel.AUTO.badge, Travel.RIDE.badge -> {
+        Travel.CAR.badge, Travel.AUTO.badge -> {
             val body = RectF(cx - r * 0.82f, cy - r * 0.06f, cx + r * 0.82f, cy + r * 0.46f)
             canvas.drawRoundRect(body, dp(2f), dp(2f), fill)
             val roof = Path().apply {
@@ -1214,6 +1251,65 @@ internal fun EdgeMemberBubbles(
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                     )
                 }
+            }
+        }
+    }
+}
+
+internal data class AnimatedPinBadge(
+    val id: String,
+    val tipXPx: Float,
+    val tipYPx: Float,
+    val animatedRes: Int,
+    val fallbackStaticRes: Int,
+    val selected: Boolean,
+)
+
+/**
+ * Renders real hardware-decoded animated 3D WebP transport badges (spinning wheels /
+ * crossing walking stride) right over the top-right rim of moving map profile pins.
+ */
+@Composable
+internal fun AnimatedPinTravelBadges(
+    items: List<AnimatedPinBadge>,
+    density: Float,
+    dark: Boolean,
+    onTap: (String) -> Unit,
+) {
+    items.forEach { item ->
+        val outerR = (if (item.selected) 36f else 26f) * density
+        val pointerH = (if (item.selected) 12f else 9f) * density
+        val badgeDp = if (item.selected) 35.dp else 29.dp
+        val iconDp = if (item.selected) 30.dp else 25.dp
+        val halfPx = (badgeDp.value * density) / 2f
+        val pinCy = item.tipYPx - (pointerH - 2f * density) - outerR
+        val centerX = item.tipXPx + outerR * 0.78f
+        val centerY = pinCy - outerR * 0.56f
+        Surface(
+            onClick = { onTap(item.id) },
+            shape = CircleShape,
+            color = ComposeColor.White,
+            border = BorderStroke(
+                width = 1.6.dp,
+                color = if (item.selected) ComposeColor(0xFFFF596A)
+                else if (dark) ComposeColor(0xFF46273F) else ComposeColor(0xFFEAE2E6),
+            ),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .size(badgeDp)
+                .offset {
+                    IntOffset(
+                        x = (centerX - halfPx).roundToInt(),
+                        y = (centerY - halfPx).roundToInt(),
+                    )
+                },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                TravelModeAnimation(
+                    animatedRes = item.animatedRes,
+                    fallbackStaticRes = item.fallbackStaticRes,
+                    size = iconDp,
+                )
             }
         }
     }

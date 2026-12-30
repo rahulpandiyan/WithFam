@@ -1,5 +1,6 @@
 import {initializeTestEnvironment,assertFails,assertSucceeds} from '@firebase/rules-unit-testing'
 import {doc,setDoc,updateDoc,deleteField,Bytes,getDoc,writeBatch,serverTimestamp,Timestamp,deleteDoc,getDocs,collection} from 'firebase/firestore'
+import {strictEqual} from 'node:assert'
 import {readFileSync} from 'node:fs'
 const env = await initializeTestEnvironment({projectId:'demo-withfam',firestore:{host:'127.0.0.1',port:8181,rules:readFileSync('firestore.rules','utf8')}})
 try {
@@ -35,10 +36,17 @@ await assertSucceeds(updateDoc(doc(a,member),{photo:Bytes.fromUint8Array(new Uin
 await assertFails(updateDoc(doc(b,member),{photo:deleteField()}))
 await assertFails(updateDoc(doc(a,member),{photo:Bytes.fromUint8Array(new Uint8Array(32769))}))
 const placeA='wfCircles/home/places/home-place'
-const placeDoc={label:'Home',lat:12.9716,lon:77.5946,radius:100,createdBy:'a',createdByName:'Alice',created:serverTimestamp()}
+const longLabel='Vijaya Vittala Institute of Technology'
+const placeDoc={label:longLabel,lat:12.9716,lon:77.5946,radius:100,createdBy:'a',createdByName:'Alice',created:serverTimestamp()}
 await assertFails(setDoc(doc(c,placeA),placeDoc))
 await assertFails(setDoc(doc(b,placeA),placeDoc))
+await assertFails(setDoc(doc(a,placeA),{...placeDoc,label:''}))
 await assertSucceeds(setDoc(doc(a,placeA),placeDoc))
+strictEqual((await getDoc(doc(b,placeA))).data().label,longLabel)
+const extendedLabel=longLabel.repeat(4)
+await assertSucceeds(updateDoc(doc(a,placeA),{label:extendedLabel}))
+strictEqual((await getDoc(doc(b,placeA))).data().label,extendedLabel)
+await assertFails(updateDoc(doc(a,placeA),{label:'   '}))
 await assertSucceeds(getDocs(collection(b,'wfCircles/home/places')))
 await assertFails(getDocs(collection(c,'wfCircles/home/places')))
 await assertFails(updateDoc(doc(b,placeA),{label:'Hijacked'}))

@@ -5,6 +5,10 @@ import io.github.rabehx.iconsax.outline.*
 import io.github.rabehx.iconsax.filled.*
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -58,6 +62,9 @@ private const val HEADING_SOURCE = "wf-heading-src"
 private const val HEADING_LAYER = "wf-heading-layer"
 private const val PIN_SOURCE = "wf-pin-src"
 private const val PIN_LAYER = "wf-pin-layer"
+private const val ROUTE_SOURCE = "wf-route-src"
+private const val ROUTE_CASING_LAYER = "wf-route-casing"
+private const val ROUTE_LAYER = "wf-route-layer"
 
 @Composable
 fun FullScreenFamilyMap(
@@ -68,6 +75,8 @@ fun FullScreenFamilyMap(
     bottomOverlayPadding: Dp,
     controlsBottomPadding: Dp = bottomOverlayPadding,
     showControls: Boolean = true,
+    activeRoute: RouteTrafficEstimate? = null,
+    fitRouteTick: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -82,6 +91,9 @@ fun FullScreenFamilyMap(
     val pins = fixes.map { key(it.subject) { movingPin(it) } }
     val deviceHeading = rememberDeviceHeading()
     var tilt3d by remember { mutableStateOf(false) }
+    val mapPrefs = remember(context) { context.getSharedPreferences("map_display", android.content.Context.MODE_PRIVATE) }
+    var traffic by remember { mutableStateOf(mapPrefs.getBoolean("traffic", false)) }
+    var externalTraffic by remember { mutableStateOf(mapPrefs.getBoolean("traffic_tiles_unavailable", false)) }
     var showViewMenu by remember { mutableStateOf(false) }
     var selectedStyleName by remember { mutableStateOf<String?>(null) }
     var availableStyles by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
@@ -200,6 +212,102 @@ fun FullScreenFamilyMap(
         }
     }
 
+    LaunchedEffect(mapRef, styleRef, traffic, externalTraffic) {
+        val map = mapRef ?: return@LaunchedEffect
+        if (externalTraffic || styleRef?.isFullyLoaded != true) return@LaunchedEffect
+        runCatching {
+            if (map.isEnableTraffic != traffic) map.enableTraffic(traffic)
+            if (traffic && map.isEnableTraffic) {
+                runCatching { map.enableTrafficFreeFlow(true) }
+                runCatching { map.enableTrafficNonFreeFlow(true) }
+                runCatching { map.enableTrafficClosure(true) }
+                runCatching { map.enableTrafficStopIcon(true) }
+            }
+        }
+        // Mappls can decline traffic without throwing if tile access is unavailable.
+        if (traffic && !map.isEnableTraffic) {
+            traffic = false
+            externalTraffic = true
+            mapPrefs.edit()
+                .putBoolean("traffic", false)
+                .putBoolean("traffic_tiles_unavailable", true)
+                .apply()
+        }
+    }
+
+    LaunchedEffect(styleRef, activeRoute, dark) {
+        val style = styleRef ?: return@LaunchedEffect
+        runCatching {
+            if (!style.isFullyLoaded) return@LaunchedEffect
+            val routeSrc = style.getSource(ROUTE_SOURCE) as? GeoJsonSource ?: return@LaunchedEffect
+            val route = activeRoute
+            if (route == null || route.points.size < 2) {
+                routeSrc.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
+                return@LaunchedEffect
+            }
+            val segments = route.segments.ifEmpty {
+                listOf(TrafficRouteSegment(route.level, route.points))
+            }
+            val features = segments.mapNotNull { seg ->
+                if (seg.points.size < 2) return@mapNotNull null
+                val colorHex = when (seg.level) {
+                    TrafficLevel.HEAVY -> if (dark) "#F87171" else "#DC2626"
+                    TrafficLevel.SLOW -> if (dark) "#FBBF24" else "#F59E0B"
+                    TrafficLevel.MODERATE -> if (dark) "#60A5FA" else "#2563EB"
+                    TrafficLevel.CLEAR -> if (dark) "#4ADE80" else "#16A34A"
+                }
+                val line = com.mappls.sdk.geojson.LineString.fromLngLats(
+                    seg.points.map { (lat, lon) -> Point.fromLngLat(lon, lat) }
+                )
+                Feature.fromGeometry(line).apply { addStringProperty("color", colorHex) }
+            }
+            routeSrc.setGeoJson(FeatureCollection.fromFeatures(features))
+        }
+    }
+
+    LaunchedEffect(mapRef, fitRouteTick) {
+        if (fitRouteTick <= 0) return@LaunchedEffect
+        val map = mapRef ?: return@LaunchedEffect
+        val pts = activeRoute?.points.orEmpty().distinct()
+        if (pts.isEmpty()) return@LaunchedEffect
+        if (pts.size == 1) {
+            val (lat, lon) = pts.first()
+            map.setPadding(0, (topOverlayPadding.value * density).toInt(), 0, (bottomOverlayPadding.value * density).toInt())
+            runCatching {
+                map.animateCamera(
+                    CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder().target(LatLng(lat, lon)).zoom(15.5).tilt(0.0).build()
+                    ),
+                    550,
+                )
+            }
+            return@LaunchedEffect
+        }
+        val minLat = pts.minOf { it.first }
+        val maxLat = pts.maxOf { it.first }
+        val minLon = pts.minOf { it.second }
+        val maxLon = pts.maxOf { it.second }
+        if (kotlin.math.abs(maxLat - minLat) < 0.0002 && kotlin.math.abs(maxLon - minLon) < 0.0002) return@LaunchedEffect
+        val bounds = LatLngBounds.Builder().apply {
+            pts.forEach { (lat, lon) -> include(LatLng(lat, lon)) }
+        }.build()
+        val pad = (44f * density).toInt()
+        // Reset optical padding from single-member focus so newLatLngBounds doesn't double-pad the route.
+        map.setPadding(0, 0, 0, 0)
+        runCatching {
+            map.animateCamera(
+                CameraUpdateFactory.newLatLngBounds(
+                    bounds,
+                    pad,
+                    (topOverlayPadding.value * density).toInt() + pad,
+                    pad,
+                    (bottomOverlayPadding.value * density).toInt() + pad,
+                ),
+                650,
+            )
+        }
+    }
+
     LaunchedEffect(styleRef, fixes, now, dark) {
         val style = styleRef ?: return@LaunchedEffect
         val ringFeatures = fixes.map { pin ->
@@ -260,9 +368,10 @@ fun FullScreenFamilyMap(
                         val battBucket = if (pin.subject == "self") -1 else if (pin.charging == true) 3 else (pin.battery?.let { if (it <= BatteryHealth.LOW_THRESHOLD_PERCENT) 1 else 2 } ?: 0)
                         val activity = pin.travelLabel(((now - pin.time.toEpochMilli()) / 1000L).coerceAtLeast(0))
                         val placeLabel = matchCirclePlace(places, pin.lat, pin.lon)?.label
-                        val pinKey = "wf_pin_3d_${isSelected}_${placeLabel}_${activity}_${pin.subject}_${person.name.hashCode()}_${photoHash}_${stale}_${battBucket}_${dark}"
+                        val hasAnimBadge = !stale && canPlayAnimatedWebp() && travelAnimatedWebpResForBadge(activity) != null
+                        val pinKey = "wf_pin_3d_${isSelected}_${placeLabel}_${activity}_${hasAnimBadge}_${pin.subject}_${person.name.hashCode()}_${photoHash}_${stale}_${battBucket}_${dark}"
                         if (loadedIcons[pinKey] != true) {
-                            style.addImage(pinKey, createAvatarPinBitmap(person, pin.subject == "self", stale, pin.battery, dark, density, bold, regular, activity, placeLabel, pin.charging == true, isSelected, context))
+                            style.addImage(pinKey, createAvatarPinBitmap(person, pin.subject == "self", stale, pin.battery, dark, density, bold, regular, activity, placeLabel, pin.charging == true, isSelected, context, showStaticTravelBadge = !hasAnimBadge))
                             loadedIcons[pinKey] = true
                         }
                         val geom = Point.fromLngLat(pin.lon, pin.lat)
@@ -329,16 +438,31 @@ fun FullScreenFamilyMap(
             )
             if (!hasSnappedCamera) { map.moveCamera(cam); hasSnappedCamera = true } else map.animateCamera(cam, 450)
         } else {
-            map.setPadding(0, 0, 0, 0)
-            val bounds = LatLngBounds.Builder().apply {
-                targets.forEach { include(LatLng(it.lat, it.lon)) }
-            }.build()
-            val cam = CameraUpdateFactory.newLatLngBounds(bounds, leftPad, topPad, rightPad, botPad)
-            if (!hasSnappedCamera) {
-                map.moveCamera(cam)
-                hasSnappedCamera = true
+            val distinct = targets.map { it.lat to it.lon }.distinct()
+            val singleSpot = distinct.size == 1 ||
+                (targets.maxOf { it.lat } - targets.minOf { it.lat } < 0.0002 &&
+                    targets.maxOf { it.lon } - targets.minOf { it.lon } < 0.0002)
+            if (singleSpot) {
+                val t = targets.first()
+                map.setPadding(0, (topOverlayPadding.value * density).toInt(), 0, (bottomOverlayPadding.value * density).toInt())
+                val cam = CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder().target(LatLng(t.lat, t.lon)).zoom(16.0).tilt(pitch).build()
+                )
+                if (!hasSnappedCamera) { map.moveCamera(cam); hasSnappedCamera = true } else map.animateCamera(cam, 450)
             } else {
-                map.animateCamera(cam, 450)
+                map.setPadding(0, 0, 0, 0)
+                val bounds = LatLngBounds.Builder().apply {
+                    targets.forEach { include(LatLng(it.lat, it.lon)) }
+                }.build()
+                runCatching {
+                    val cam = CameraUpdateFactory.newLatLngBounds(bounds, leftPad, topPad, rightPad, botPad)
+                    if (!hasSnappedCamera) {
+                        map.moveCamera(cam)
+                        hasSnappedCamera = true
+                    } else {
+                        map.animateCamera(cam, 450)
+                    }
+                }
             }
         }
     }
@@ -455,6 +579,50 @@ fun FullScreenFamilyMap(
             )
         }
 
+        val animatedPinBadges = remember(mapRef, mapReady, fixes, members, now, cameraTick, follow, density) {
+            val map = mapRef ?: return@remember emptyList()
+            if (!mapReady || !canPlayAnimatedWebp()) return@remember emptyList()
+            val w = mapView.width.toFloat()
+            val h = mapView.height.toFloat()
+            val result = mutableListOf<AnimatedPinBadge>()
+            val groups = groupPinsAtSamePlace(fixes, radiusMeters = 55.0)
+            groups.forEach { group ->
+                val resolved = group.mapNotNull { p -> members.find { it.id == p.subject }?.let { p to it } }
+                val groupContainsFollow = resolved.any { it.first.subject == follow }
+                if (resolved.size >= 2 && !groupContainsFollow) return@forEach
+                resolved.forEach { (pin, _) ->
+                    val age = ((now - pin.time.toEpochMilli()) / 1000L).coerceAtLeast(0)
+                    val stale = now - pin.time.toEpochMilli() > 120000
+                    if (stale) return@forEach
+                    val activity = pin.travelLabel(age) ?: return@forEach
+                    if (activity == Travel.STILL.badge) return@forEach
+                    val animRes = travelAnimatedWebpResForBadge(activity) ?: return@forEach
+                    val staticRes = travelAnimationResForBadge(activity) ?: return@forEach
+                    val pt = runCatching { map.projection.toScreenLocation(LatLng(pin.lat, pin.lon)) }.getOrNull() ?: return@forEach
+                    if (pt.x < -80f || pt.x > w + 80f || pt.y < -80f || pt.y > h + 80f) return@forEach
+                    result.add(
+                        AnimatedPinBadge(
+                            id = pin.subject,
+                            tipXPx = pt.x,
+                            tipYPx = pt.y,
+                            animatedRes = animRes,
+                            fallbackStaticRes = staticRes,
+                            selected = pin.subject == follow,
+                        ),
+                    )
+                }
+            }
+            result
+        }
+        if (animatedPinBadges.isNotEmpty()) {
+            AnimatedPinTravelBadges(
+                items = animatedPinBadges,
+                density = density,
+                dark = dark,
+                onTap = { id -> select(id) },
+            )
+        }
+
         if (mapLoadFailed) {
             Surface(
                 onClick = {
@@ -470,7 +638,7 @@ fun FullScreenFamilyMap(
                 modifier = Modifier.align(Alignment.Center),
             ) {
                 Text(
-                    "Map unavailable · Tap to reload",
+                    "Map unavailable Â· Tap to reload",
                     Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
                     fontFamily = Manrope,
                     fontWeight = FontWeight.Bold,
@@ -492,10 +660,10 @@ fun FullScreenFamilyMap(
                         contentColor = pillText,
                         border = BorderStroke(1.dp, pillBorder),
                         shadowElevation = 8.dp,
-                        modifier = Modifier.width(192.dp),
+                        modifier = Modifier.width(202.dp).weight(1f, fill = false),
                     ) {
                         Column(
-                            Modifier.padding(10.dp),
+                            Modifier.verticalScroll(rememberScrollState()).padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
@@ -532,6 +700,34 @@ fun FullScreenFamilyMap(
                                             Text(label, fontFamily = Manrope, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                         }
                                     }
+                                }
+                            }
+                            if (externalTraffic) {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text("Route traffic · On", color = pillText, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Tap a family member to see live green, amber & red traffic along their route.",
+                                        color = pillText.copy(alpha = 0.72f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    TrafficLegendRow(Modifier.padding(top = 2.dp))
+                                }
+                            } else {
+                                Row(
+                                    Modifier.fillMaxWidth().toggleable(traffic, role = Role.Switch) { enabled ->
+                                        traffic = enabled
+                                        mapPrefs.edit().putBoolean("traffic", enabled).apply()
+                                    }.padding(horizontal = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("Traffic", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                    Switch(checked = traffic, onCheckedChange = null)
+                                }
+                                if (traffic) {
+                                    TrafficLegendRow(Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                 }
                             }
                             val styles = availableStyles.map { (name, display) ->
@@ -574,9 +770,9 @@ fun FullScreenFamilyMap(
                 Surface(
                     onClick = { showViewMenu = !showViewMenu },
                     shape = CircleShape,
-                    color = if (showViewMenu || tilt3d) Coral else surfacePill,
-                    contentColor = if (showViewMenu || tilt3d) Ink else pillText,
-                    border = if (showViewMenu || tilt3d) BorderStroke(1.dp, Ink.copy(alpha = 0.2f)) else null,
+                    color = if (showViewMenu || tilt3d || traffic) Coral else surfacePill,
+                    contentColor = if (showViewMenu || tilt3d || traffic) Ink else pillText,
+                    border = if (showViewMenu || tilt3d || traffic) BorderStroke(1.dp, Ink.copy(alpha = 0.2f)) else null,
                     shadowElevation = 7.dp,
                     modifier = Modifier.size(52.dp),
                 ) {
@@ -584,7 +780,7 @@ fun FullScreenFamilyMap(
                         Icon(
                             Iconsax.Outline.Layer,
                             contentDescription = "Map view",
-                            tint = if (showViewMenu || tilt3d) Ink else pillText,
+                            tint = if (showViewMenu || tilt3d || traffic) Ink else pillText,
                             modifier = Modifier.size(25.dp),
                         )
                     }
@@ -626,6 +822,7 @@ fun FullScreenFamilyMap(
 
 private fun installMapplsLayers(style: Style, dark: Boolean) {
     style.addSource(GeoJsonSource(ACCURACY_SOURCE))
+    style.addSource(GeoJsonSource(ROUTE_SOURCE))
     style.addSource(GeoJsonSource(HEADING_SOURCE))
     style.addSource(GeoJsonSource(PIN_SOURCE))
 
@@ -643,6 +840,20 @@ private fun installMapplsLayers(style: Style, dark: Boolean) {
     )
     style.addLayer(FillLayer(ACCURACY_FILL_LAYER, ACCURACY_SOURCE).withProperties(fillColor(fillMatch), fillAntialias(true)))
     style.addLayer(LineLayer(ACCURACY_LINE_LAYER, ACCURACY_SOURCE).withProperties(lineColor(lineMatch), lineWidth(1.6f), lineOpacity(0.55f), lineJoin(Property.LINE_JOIN_ROUND), lineCap(Property.LINE_CAP_ROUND)))
+    style.addLayer(LineLayer(ROUTE_CASING_LAYER, ROUTE_SOURCE).withProperties(
+        lineColor(if (dark) "#0F0A10" else "#FFFFFF"),
+        lineWidth(9.5f),
+        lineOpacity(0.85f),
+        lineJoin(Property.LINE_JOIN_ROUND),
+        lineCap(Property.LINE_CAP_ROUND),
+    ))
+    style.addLayer(LineLayer(ROUTE_LAYER, ROUTE_SOURCE).withProperties(
+        lineColor(Expression.get("color")),
+        lineWidth(6.0f),
+        lineOpacity(0.95f),
+        lineJoin(Property.LINE_JOIN_ROUND),
+        lineCap(Property.LINE_CAP_ROUND),
+    ))
     style.addLayer(SymbolLayer(HEADING_LAYER, HEADING_SOURCE).withProperties(
         iconImage(Expression.get("icon")),
         iconRotate(Expression.get("heading")),

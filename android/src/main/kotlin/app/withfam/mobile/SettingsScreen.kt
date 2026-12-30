@@ -4,6 +4,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -29,8 +31,8 @@ internal enum class PreferencePage(val title: String) {
 
 @Composable
 internal fun SettingsButton(open: () -> Unit, floating: Boolean = false) {
-    Surface(onClick=open,shape=CircleShape,color=MaterialTheme.colorScheme.surface,
-        shadowElevation=if(floating) 4.dp else 1.dp) {
+    Surface(onClick=open,shape=CircleShape,color=WithFamTheme.colors.glassSurface,
+        shadowElevation=if(floating) 3.dp else 1.dp) {
         Icon(Iconsax.Outline.Setting2,"Settings",Modifier.padding(12.dp).size(24.dp))
     }
 }
@@ -38,16 +40,31 @@ internal fun SettingsButton(open: () -> Unit, floating: Boolean = false) {
 @Composable
 private fun PreferenceRow(icon: ImageVector, label: String, summary: String = "", action: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().clickable(onClick=action).padding(vertical=12.dp),
-        horizontalArrangement=Arrangement.spacedBy(14.dp),verticalAlignment=Alignment.CenterVertically) {
-        Box(Modifier.size(42.dp).background(c.primaryContainer,CircleShape),contentAlignment=Alignment.Center) {
-            Icon(icon,null,Modifier.size(22.dp),tint=c.onPrimaryContainer)
-        }
-        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-            Text(label,style=MaterialTheme.typography.titleSmall)
-            if (summary.isNotEmpty()) Text(summary,style=MaterialTheme.typography.bodySmall,color=c.onSurfaceVariant)
+    val signOut = icon == Iconsax.Outline.Logout
+    val tint = if (signOut) c.error else WithFamTheme.colors.placeAccent
+    Row(Modifier.fillMaxWidth().clickable(onClick = action).heightIn(min = 56.dp)
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, null, Modifier.size(23.dp), tint = tint)
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.titleSmall, color = if (signOut) tint else c.onSurface)
+            if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
         }
     }
+}
+
+@Composable
+private fun PreferenceGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Text(title, Modifier.padding(start = 4.dp, top = 22.dp, bottom = 9.dp),
+        style = MaterialTheme.typography.titleMedium)
+    Surface(shape = MaterialTheme.shapes.large, color = WithFamTheme.colors.cardSurface) {
+        Column(Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+private fun PreferenceDivider() {
+    HorizontalDivider(Modifier.padding(start = 49.dp), color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
@@ -79,12 +96,12 @@ internal fun SettingsScreen(
     BackHandler { back() }
     Surface(Modifier.fillMaxSize(), color = colors.surface, contentColor = colors.onSurface) {
         Column(Modifier.fillMaxSize().imePadding()) {
-            Row(Modifier.fillMaxWidth().background(if(WithFamTheme.isDark) colors.surfaceVariant else Color(0xFFFFE6DE))
+            Row(Modifier.fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                .padding(horizontal=8.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically) {
-                IconButton(::back) { Icon(Iconsax.Outline.ArrowLeft2,"Back",Modifier.size(24.dp),tint=colors.onSurface) }
-                Text(page.title,Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,color=colors.onSurface)
-                if(page==PreferencePage.Home) Signature(Modifier.width(110.dp),WithFamTheme.isDark)
+                .padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                IconButton(::back) { Icon(Iconsax.Outline.Add,"Back",Modifier.size(30.dp).rotate(45f),tint=colors.onSurface) }
+                Text(page.title,Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,color=colors.onSurface)
+                if(page==PreferencePage.Home) Signature(Modifier.width(96.dp),WithFamTheme.isDark)
             }
             Column(Modifier.fillMaxWidth().weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .verticalScroll(key(page) { rememberScrollState() }).navigationBarsPadding().padding(20.dp),
@@ -93,49 +110,40 @@ internal fun SettingsScreen(
                 m.notice?.let { Text(it,color=colors.onSurfaceVariant) }
                 when (page) {
                     PreferencePage.Home -> {
-                        Row(Modifier.fillMaxWidth().clickable { page=PreferencePage.Account }.padding(bottom=20.dp,top=4.dp),
+                        Row(Modifier.fillMaxWidth().clickable { page=PreferencePage.Account }.padding(bottom=0.dp,top=4.dp),
                             horizontalArrangement=Arrangement.spacedBy(14.dp),verticalAlignment=Alignment.CenterVertically) {
                             Avatar(Person("self",m.name.orEmpty(),photo=family?.photo),Ink,62.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(m.name.orEmpty(),style=MaterialTheme.typography.titleMedium)
-                                Text("Personal details",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
+                                Text("Edit personal details",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                             }
                         }
-                        HorizontalDivider()
-                        Text("Your circle",Modifier.padding(top=18.dp,bottom=4.dp),style=MaterialTheme.typography.titleMedium)
-                        PreferenceRow(Iconsax.Outline.Map,"Saved places","Home, work and other places you share",onPlaces)
-                        PreferenceRow(Iconsax.Outline.Car,"Crash detection","Automatic detection while travelling") { page=PreferencePage.Rides }
-                        PreferenceRow(Iconsax.Outline.Call,"Emergency contacts","Manage numbers for calls and WhatsApp") { page=PreferencePage.Contacts }
-                        HorizontalDivider()
-                        Text("This phone",Modifier.padding(top=18.dp,bottom=4.dp),style=MaterialTheme.typography.titleMedium,color=colors.onSurface)
-                        Column(
-                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("Appearance", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-                            CircleTabs(
-                                labels = ThemeMode.entries.map { it.label },
-                                selected = ThemeMode.entries.indexOf(themeMode).coerceAtLeast(0),
-                                select = { idx -> onThemeChange(ThemeMode.entries[idx]) },
-                            )
-                            Text(
-                                when (themeMode) {
-                                    ThemeMode.SYSTEM -> "Matches your phone’s light or dark setting."
-                                    ThemeMode.LIGHT -> "Always use light mode."
-                                    ThemeMode.DARK -> "Always use dark mode."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
+                        PreferenceGroup("Your circle") {
+                            PreferenceRow(Iconsax.Outline.Map, "Saved places", action = onPlaces)
+                            PreferenceDivider()
+                            PreferenceRow(Iconsax.Outline.Car, "Crash detection") { page = PreferencePage.Rides }
+                            PreferenceDivider()
+                            PreferenceRow(Iconsax.Outline.Call, "Emergency contacts") { page = PreferencePage.Contacts }
                         }
-                        PreferenceRow(Iconsax.Outline.Notification,"Notifications","Choose which alerts this phone receives") {
-                            val intent=Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,context.packageName)
-                            if(intent.resolveActivity(context.packageManager)!=null) context.startActivity(intent)
-                            else context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+context.packageName)))
+                        PreferenceGroup("This phone") {
+                            PreferenceRow(Iconsax.Outline.Notification, "Notifications") {
+                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                if (intent.resolveActivity(context.packageManager) != null) context.startActivity(intent)
+                                else context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + context.packageName)))
+                            }
+                            PreferenceDivider()
+                            PreferenceRow(Iconsax.Outline.Gps, "App permissions", "Location, activity and battery") {
+                                page = PreferencePage.Permissions
+                            }
                         }
-                        PreferenceRow(Iconsax.Outline.Gps,"App permissions","Location, alerts, activity and battery") { page=PreferencePage.Permissions }
-                        HorizontalDivider()
-                        PreferenceRow(Iconsax.Outline.Logout,"Sign out") { confirm=true }
+                        Text("Appearance", Modifier.padding(start = 4.dp, top = 22.dp, bottom = 9.dp),
+                            style = MaterialTheme.typography.titleMedium)
+                        CircleTabs(ThemeMode.entries.map { it.label }, ThemeMode.entries.indexOf(themeMode)) {
+                            onThemeChange(ThemeMode.entries[it])
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        PreferenceRow(Iconsax.Outline.Logout, "Sign out") { confirm = true }
                         Text("WithFam " + BuildConfig.VERSION_NAME,Modifier.padding(vertical=20.dp),style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                     }
                     PreferencePage.Account -> {
@@ -170,7 +178,7 @@ internal fun SettingsScreen(
             AlertDialog(
                 onDismissRequest = { confirm = false },
                 title = { Text("Sign out?") },
-                text = { Text("Are you sure you want to sign out?") },
+                text = { Text("Signing out stops location sharing from this phone. Your circle and saved places will stay in your account.") },
                 confirmButton = {
                     TextButton({ confirm = false; m.signOut() }, enabled = !m.busy) {
                         Text("Sign out", color = colors.error)
@@ -212,20 +220,26 @@ private fun CircleNumber(m: FamilyModel, current:String) {
 @Composable
 internal fun FamField(
     value:String, onValueChange:(String)->Unit, modifier:Modifier=Modifier.fillMaxWidth(),
-    label:@Composable ()->Unit, singleLine:Boolean=true, isError:Boolean=false,
+    label:@Composable ()->Unit, singleLine:Boolean=true, isError:Boolean=false, maxLines:Int=Int.MAX_VALUE,
     keyboardOptions:KeyboardOptions=KeyboardOptions.Default,
+    keyboardActions:androidx.compose.foundation.text.KeyboardActions=androidx.compose.foundation.text.KeyboardActions.Default,
     visualTransformation:VisualTransformation=VisualTransformation.None,
     trailingIcon:(@Composable ()->Unit)?=null, supportingText:(@Composable ()->Unit)?=null
 ) {
     val c=MaterialTheme.colorScheme
-    val shape=RoundedCornerShape(16.dp)
+    val shape = MaterialTheme.shapes.medium
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
     Column(modifier,verticalArrangement=Arrangement.spacedBy(6.dp)) {
         ProvideTextStyle(MaterialTheme.typography.titleSmall, label)
-        TextField(value,onValueChange,Modifier.fillMaxWidth(),singleLine=singleLine,isError=isError,
+        TextField(value,onValueChange,Modifier.fillMaxWidth().border(
+            if (focused) 1.5.dp else 1.dp,
+            when { isError -> c.error; focused -> WithFamTheme.colors.placeAccent; else -> c.outlineVariant }, shape),
+            interactionSource=interaction,singleLine=singleLine,maxLines=if(singleLine) 1 else maxLines,isError=isError,
             shape=shape,textStyle=MaterialTheme.typography.bodyMedium,
-            keyboardOptions=keyboardOptions,visualTransformation=visualTransformation,trailingIcon=trailingIcon,
+            keyboardOptions=keyboardOptions,keyboardActions=keyboardActions,visualTransformation=visualTransformation,trailingIcon=trailingIcon,
             colors=TextFieldDefaults.colors(
-                focusedContainerColor=c.primaryContainer.copy(alpha=.55f),unfocusedContainerColor=c.surfaceVariant,
+                focusedContainerColor=WithFamTheme.colors.cardSurface,unfocusedContainerColor=c.surfaceContainerLow,
                 focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,
                 errorIndicatorColor=Color.Transparent,errorContainerColor=c.errorContainer,cursorColor=c.secondary))
         if(supportingText!=null) CompositionLocalProvider(LocalContentColor provides if(isError) c.error else c.onSurfaceVariant) {
