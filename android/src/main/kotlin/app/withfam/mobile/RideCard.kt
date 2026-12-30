@@ -75,7 +75,7 @@ fun RideCard(m: FamilyModel) {
                     Text("${((state.ends-now+59999)/60000).coerceIn(0,120)} min left · ${state.samples} speed readings · Peak ${state.peak} km/h", style = MaterialTheme.typography.bodySmall)
                     Text(state.chosenMode?.let { "Selected for this ride · $it" } ?: state.mode?.let { "Motion estimate · $it" } ?: "Travel mode uncertain", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     Box {
-                        TextButton({picking=true}) {Text("Choose ride type")}
+                        TextButton({picking=true}) {Text("Correct ride type")}
                         DropdownMenu(expanded=picking,onDismissRequest={picking=false}) {
                             for(option in listOf("Use estimate","Walk","Bicycle","Scooter or motorcycle","Auto-rickshaw","Car","Bus","Train or metro","Other")) {
                                 DropdownMenuItem(text={Text(option)},onClick={

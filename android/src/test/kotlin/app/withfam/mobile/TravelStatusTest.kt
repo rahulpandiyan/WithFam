@@ -71,6 +71,7 @@ class TravelStatusTest {
         assertNull(pin.sheetMovement(0,office))
         assertNull(pin.sheetMovement(0,office,true))
         assertEquals("Walking",pin.travelLabel(0))
+        assertEquals("Walking",pin.copy(speed=1.05).sheetMovement(0,null))
         assertEquals("Walking · 5 km/h · E",pin.sheetMovement(0,null,true))
     }
     @Test fun resetAllowsImmediateNextTripAndNoisyFixesPreserveIdleTimer() {

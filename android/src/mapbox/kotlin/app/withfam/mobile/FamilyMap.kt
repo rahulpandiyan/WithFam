@@ -568,14 +568,6 @@ fun FullScreenFamilyMap(
                 }
             }
         }
-        if (pins.zip(fixes).any { (p, f) -> p.lat != f.lat || p.lon != f.lon }) {
-            Surface(
-                shape = RoundedCornerShape(50), color = surfacePill, contentColor = pillText, border = BorderStroke(1.dp, pillBorder), shadowElevation = 4.dp,
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = bottomOverlayPadding + 42.dp),
-            ) {
-                Text("Between updates", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), fontSize = 11.sp, fontWeight = FontWeight.Medium)
-            }
-        }
     }
 }
 

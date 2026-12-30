@@ -1,0 +1,21 @@
+[Unit]
+Description=WithFam test push and journey relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=withfam
+Group=withfam
+WorkingDirectory=/opt/withfam
+Environment=FIREBASE_SERVICE_ACCOUNT_PATH=/opt/withfam/credentials.json
+ExecStart=/usr/bin/java -Xms32m -Xmx160m -XX:+UseSerialGC -XX:ActiveProcessorCount=1 -jar relay.jar --spring.profiles.active=relay --server.tomcat.threads.max=6 --server.tomcat.threads.min-spare=1
+Restart=always
+RestartSec=12
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

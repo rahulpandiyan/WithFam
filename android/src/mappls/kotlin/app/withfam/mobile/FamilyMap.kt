@@ -89,6 +89,9 @@ fun FullScreenFamilyMap(
     val now = state.now
     val places = state.places
     val pins = fixes.map { key(it.subject) { movingPin(it) } }
+    // Render the avatar and its decorations from the same interpolated frame.
+    // Raw fixes are reserved for camera targets and location decisions.
+    val pinGroups = remember(pins) { groupPinsAtSamePlace(pins) }
     val deviceHeading = rememberDeviceHeading()
     var tilt3d by remember { mutableStateOf(false) }
     val mapPrefs = remember(context) { context.getSharedPreferences("map_display", android.content.Context.MODE_PRIVATE) }
@@ -308,9 +311,9 @@ fun FullScreenFamilyMap(
         }
     }
 
-    LaunchedEffect(styleRef, fixes, now, dark) {
+    LaunchedEffect(styleRef, pins, now, dark) {
         val style = styleRef ?: return@LaunchedEffect
-        val ringFeatures = fixes.map { pin ->
+        val ringFeatures = pins.map { pin ->
             val stale = now - pin.time.toEpochMilli() > 120000
             val kind = if (stale) "stale" else if (pin.subject == "self") "self" else "family"
             val ring = accuracyRingCoords(pin.lat, pin.lon, displayRingRadiusMeters(pin.accuracy, pin.subject == "self"))
@@ -335,8 +338,7 @@ fun FullScreenFamilyMap(
             val pinFeatures = mutableListOf<Feature>()
             val headingFeatures = mutableListOf<Feature>()
 
-            val groups = groupPinsAtSamePlace(pins)
-            groups.forEach { group ->
+            pinGroups.forEach { group ->
                 val resolved = group.mapNotNull { p -> members.find { it.id == p.subject }?.let { p to it } }
                 if (resolved.isEmpty()) return@forEach
                 val groupContainsFollow = resolved.any { it.first.subject == follow }
@@ -548,13 +550,13 @@ fun FullScreenFamilyMap(
             },
         )
 
-        val edgeIndicators = remember(mapRef, mapReady, fixes, members, now, cameraTick, topOverlayPadding, controlsBottomPadding, density) {
+        val edgeIndicators = remember(mapRef, mapReady, pins, members, now, cameraTick, topOverlayPadding, controlsBottomPadding, density) {
             val map = mapRef ?: return@remember emptyList()
             if (!mapReady || !showControls) return@remember emptyList()
             val w = mapView.width.toFloat()
             val h = mapView.height.toFloat()
             computeEdgeIndicators(
-                pins = fixes,
+                pins = pins,
                 members = members,
                 now = now,
                 viewWidth = w,
@@ -579,14 +581,13 @@ fun FullScreenFamilyMap(
             )
         }
 
-        val animatedPinBadges = remember(mapRef, mapReady, fixes, members, now, cameraTick, follow, density) {
+        val animatedPinBadges = remember(mapRef, mapReady, pinGroups, members, now, cameraTick, follow, density) {
             val map = mapRef ?: return@remember emptyList()
             if (!mapReady || !canPlayAnimatedWebp()) return@remember emptyList()
             val w = mapView.width.toFloat()
             val h = mapView.height.toFloat()
             val result = mutableListOf<AnimatedPinBadge>()
-            val groups = groupPinsAtSamePlace(fixes, radiusMeters = 55.0)
-            groups.forEach { group ->
+            pinGroups.forEach { group ->
                 val resolved = group.mapNotNull { p -> members.find { it.id == p.subject }?.let { p to it } }
                 val groupContainsFollow = resolved.any { it.first.subject == follow }
                 if (resolved.size >= 2 && !groupContainsFollow) return@forEach
@@ -807,14 +808,6 @@ fun FullScreenFamilyMap(
                         }
                     }
                 }
-            }
-        }
-        if (pins.zip(fixes).any { (p, f) -> p.lat != f.lat || p.lon != f.lon }) {
-            Surface(
-                shape = RoundedCornerShape(50), color = surfacePill, contentColor = pillText, border = BorderStroke(1.dp, pillBorder), shadowElevation = 4.dp,
-                modifier = Modifier.align(Alignment.BottomStart).padding(start = 14.dp, bottom = bottomOverlayPadding + 42.dp),
-            ) {
-                Text("Between updates", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
         }
     }

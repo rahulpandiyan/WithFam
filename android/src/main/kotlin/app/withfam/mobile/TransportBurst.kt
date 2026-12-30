@@ -47,15 +47,42 @@ internal object TransportFusion {
     }
 }
 
+// Use a common monotonic clock. Each channel interpolates between its own
+// bracketing readings, so a slow magnetometer cannot duplicate gyro samples.
+internal class TransportWindow {
+    private val times = LongArray(3)
+    private val magnitude = DoubleArray(3)
+    private val positions = IntArray(3)
+    private var start = 0L
+    val samples = Array(3) { DoubleArray(500) }
+    val complete get() = positions.all { it == 500 }
+
+    fun add(channel: Int, time: Long, value: Double): Boolean {
+        val previous = times[channel]
+        if (time <= previous || positions[channel] == 500) return true
+        if (!value.isFinite() || (previous != 0L && time - previous > 100_000_000L)) return false
+        times[channel] = time
+        if (start == 0L) {
+            if (times.min() > 0L) start = times.max()
+        } else {
+            while (positions[channel] < 500) {
+                val target = start + positions[channel] * 10_000_000L
+                if (target > time) break
+                val fraction = (target - previous).toDouble() / (time - previous)
+                samples[channel][positions[channel]++] =
+                    magnitude[channel] + fraction * (value - magnitude[channel])
+            }
+        }
+        magnitude[channel] = value
+        return true
+    }
+}
+
 // A single five-second sample, with a hard timeout even when GPS goes silent.
 internal class TransportBurst(private val context: Context,private val scope: CoroutineScope) : SensorEventListener {
     private val manager=context.getSystemService(SensorManager::class.java)
     private val kinds=intArrayOf(Sensor.TYPE_ACCELEROMETER,Sensor.TYPE_MAGNETIC_FIELD,Sensor.TYPE_GYROSCOPE)
-    private val values=Array(3){DoubleArray(500)}
-    private val last=LongArray(3)
-    private val mag=DoubleArray(3)
-    private var next=0L
-    private var count=0
+    private var buffer=TransportWindow()
     private var timeout: Job?=null
     private var inference: Job?=null
     private var earliest=0L
@@ -91,23 +118,12 @@ internal class TransportBurst(private val context: Context,private val scope: Co
     override fun onSensorChanged(event: SensorEvent) {
         if (timeout==null) return
         val k=kinds.indexOf(event.sensor.type)
-        if (k<0 || event.timestamp<=last[k]) return
+        if (k<0) return
         val (x,y,z)=event.values
         val m=sqrt((x*x+y*y+z*z).toDouble())
-        if (!m.isFinite()) return
-        last[k]=event.timestamp
-        mag[k]=m
-        val time=last.min()
-        if (time==0L || time<next) return
-        if (next==0L) next=time
-        if (time-next>100000000L || last.max()-time>100000000L) { release(); return }
-        while (next<=time && count<500) {
-            for (i in 0..2) values[i][count]=mag[i]
-            next+=10000000L
-            count++
-        }
-        if (count<500) return
-        val window=Array(3){values[it].copyOf()}
+        if (!buffer.add(k,event.timestamp,m)) { release(); return }
+        if (!buffer.complete) return
+        val window=buffer.samples
         release()
         if (!TransportFusion.usable(window)) {
             Log.d("WithFamTMD","Sensor channel flat, using fallback")
@@ -127,8 +143,7 @@ internal class TransportBurst(private val context: Context,private val scope: Co
     private fun release() {
         manager.unregisterListener(this)
         timeout?.cancel(); timeout=null
-        count=0; next=0; last.fill(0); mag.fill(0.0)
-        values.forEach { it.fill(0.0) }
+        buffer=TransportWindow()
     }
     fun stop() {
         if (timeout!=null) release()

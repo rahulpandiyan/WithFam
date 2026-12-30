@@ -163,8 +163,8 @@ object ArrivalPatternModel {
             if (alreadyArrivedToday || presentAtPlace(pattern.subject, pattern.placeId)) {
                 return@mapNotNull null
             }
-            val title = "Arrival unconfirmed · ${pattern.subjectName} at ${pattern.placeLabel}"
-            val body = "Usually arrives ${pattern.formatWindow()}."
+            val title = pattern.subjectName
+            val body = "⏰ Not at ${pattern.placeLabel} yet · usually ${pattern.formatWindow()}"
             LateArrivalAlert(
                 pattern = pattern,
                 dateKey = dateKey,

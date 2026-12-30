@@ -235,6 +235,46 @@ class CheckInApi {
         ).resultOrThrow()
     }
 
+    private fun timerRef() = db.document("wfTimers/$uid/events/current")
+
+    internal fun timerUpdates() = callbackFlow<ArrivalTimer?> {
+        val reg = timerRef().addSnapshotListener { doc, error ->
+            if (error != null) close(error)
+            else if (doc != null && !doc.metadata.hasPendingWrites()) {
+                val due = doc.getTimestamp("due")?.toDate()?.time
+                trySend(if (due == null) null else ArrivalTimer(doc.getString("eventId").orEmpty(),
+                    doc.getString("placeId").orEmpty(), due))
+            }
+        }
+        awaitClose { reg.remove() }
+    }
+
+    fun startTimer(cid: String, place: String, due: Long, owner: String): Boolean {
+        val me = uid
+        val ref = timerRef()
+        if (owner != me) throw ApiFailure(401)
+        val id = UUID.randomUUID().toString()
+        return db.runTransaction { tx ->
+            if (tx.get(ref).exists()) return@runTransaction false
+            tx.set(ref,mapOf("eventId" to id, "subject" to me, "circle" to cid, "type" to "OVERDUE",
+                "placeId" to place,"due" to Date(due),"created" to FieldValue.serverTimestamp(),"dispatched" to false))
+            true
+        }.resultOrThrow()
+    }
+
+    fun closeTimer(id: String? = null, arrival: PlaceEvent? = null) {
+        val ref = timerRef()
+        db.runTransaction { tx ->
+            val doc = tx.get(ref)
+            if (doc.exists() && (id == null || doc.getString("eventId") == id) &&
+                (arrival == null || (doc.getString("placeId") == arrival.placeId &&
+                    (doc.getTimestamp("created")?.toDate()?.time ?: Long.MAX_VALUE) <= arrival.observedEpochMillis))) {
+                tx.delete(ref)
+            }
+            true
+        }.resultOrThrow()
+    }
+
     fun publishEvent(cid: String, event: PlaceEvent) {
         val me = uid
         val myName = auth.currentUser?.displayName.orEmpty().trim().take(32).ifBlank { "Family member" }

@@ -18,14 +18,14 @@ private data class CachedRoute(
 )
 
 private val routeCache = LinkedHashMap<String, CachedRoute>(32, 0.75f, true)
-private const val ROUTE_CACHE_TTL_MS = 120_000L
+private const val ROUTE_CACHE_TTL_MS = 180_000L
 
 /**
  * Fetches live traffic ETA, baseline duration (for exact "+X min traffic" delay),
  * and full route geometry using your active Mappls Traffic APIs:
  *   - Route Traffic API Traffic (`RESOURCE_ROUTE_TRAFFIC`)
  *   - Route ETA API Traffic (`RESOURCE_ROUTE_ETA`) fallback
- *   - Route ADV API Non Traffic (`RESOURCE_ROUTE`) baseline
+ *   - Route ADV API Non Traffic (`RESOURCE_ROUTE`) baseline (only when annotation omits base_duration)
  */
 internal suspend fun fetchRouteTraffic(
     originLat: Double,
@@ -93,14 +93,16 @@ internal suspend fun fetchRouteTraffic(
         } ?: decodePolyline(encoded, precision = 1e5)
     } else emptyList()
 
-    val baseBody = callDirections(DirectionsCriteria.RESOURCE_ROUTE, includeGeometry = false)
-    val baseDuration = baseBody?.routes()?.firstOrNull()?.duration()
-
-    val (level, delayMinutes) = classifyRouteDelay(trafficDuration, baseDuration)
     val annotation = trafficRoute.legs()?.firstOrNull()?.annotation()
     val congestionList = annotation?.congestion()
     val durationList = annotation?.duration()
     val baseDurList = annotation?.baseDuration()
+    // Reuse base_duration straight from the traffic annotation to skip a slow extra HTTP round-trip.
+    val annotatedBase = baseDurList?.takeIf { it.isNotEmpty() }?.sum()?.takeIf { it > 0.0 }
+    val baseDuration = annotatedBase
+        ?: callDirections(DirectionsCriteria.RESOURCE_ROUTE, includeGeometry = false)?.routes()?.firstOrNull()?.duration()
+
+    val (level, delayMinutes) = classifyRouteDelay(trafficDuration, baseDuration)
     val segments = buildTrafficSegments(
         points = decodedPoints,
         congestion = congestionList,

@@ -559,7 +559,7 @@ private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
                             ) {
                                 TabIcon(item, active, tint)
                                 Text(
-                                    item.label,
+                                    words(item.label),
                                     fontFamily = Manrope,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     fontSize = 12.sp,
@@ -586,7 +586,7 @@ private fun TabIcon(tab: AppTab, active: Boolean, tint: Color) {
     }
     Icon(
         imageVector = res,
-        contentDescription = tab.label,
+        contentDescription = words(tab.label),
         tint = tint,
         modifier = Modifier.size(23.dp),
     )
@@ -626,7 +626,7 @@ private fun FullScreenMapScreen(
     val mapState = rememberFamilyMapState(m)
     var follow by remember { mutableStateOf("all") }
     var section by rememberSaveable(m.family?.id) { mutableStateOf(0) }
-    var sheetExpanded by rememberSaveable { mutableStateOf(true) }
+    var sheetExpanded by rememberSaveable { mutableStateOf(false) }
     var detailMemberId by remember { mutableStateOf<String?>(null) }
     val sheetScope = rememberCoroutineScope()
     val density = LocalDensity.current

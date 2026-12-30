@@ -8,6 +8,19 @@ class MapClusteringTest {
     private fun pin(id: String, lat: Double, lon: Double) =
         Pin(id, lat, lon, 10.0, Instant.ofEpochSecond(1_700_000_000))
 
+    @Test fun ridingBadgeAndClusteringUseTheDisplayedPosition() {
+        val home = pin("other", 13.0, 77.6)
+        val from = pin("rider", 12.998, 77.6)
+        val target = from.copy(lat = home.lat, travel = Travel.RIDE)
+        val halfway = interpolatePin(from,target,.5f)
+        val groups = groupPinsAtSamePlace(listOf(home,halfway))
+        assertEquals(2,groups.size)
+        val rider = groups.flatten().single { it.subject == "rider" }
+        assertEquals(12.999,rider.lat,1e-8)
+        assertEquals("Riding",rider.travelLabel(0))
+        assertEquals(1,groupPinsAtSamePlace(listOf(home,target)).size)
+    }
+
     @Test fun keepsLocalGroupCenteredAndSeparatesInterCityMember() {
         val self = pin("self", 12.9780, 77.6250)     // Bengaluru
         val mom = pin("mom", 13.0098, 77.6275)       // Bengaluru (~3.5 km away)

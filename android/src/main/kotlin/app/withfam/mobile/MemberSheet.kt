@@ -89,18 +89,22 @@ fun MemberDetailOverlay(
     val glass = wfColors.glassSurface
     val border = wfColors.glassBorder
     val accent = if (isSelf) wfColors.selfAccent else Coral
-    val fresh = age <= 120
+    val saver = remember { EncryptedCheckInQueueStore(context.applicationContext).preferences.getBoolean("travelDataSaver",false) }
+    val fresh = age in 0..120
     val freshnessLabel = formatLastUpdated(age, verbose = true)
 
-    var fullAddress by remember(pin.lat, pin.lon) { mutableStateOf<String?>(null) }
-    var addressLoaded by remember(pin.lat, pin.lon) { mutableStateOf(false) }
+    // Roughly one street segment. Avoid repeating network lookups for GPS jitter.
+    val streetX = (pin.lon * 2000).roundToInt()
+    val streetY = (pin.lat * 2000).roundToInt()
+    var fullAddress by remember(person.id, streetX, streetY) { mutableStateOf<String?>(null) }
+    var addressLoaded by remember(person.id, streetX, streetY) { mutableStateOf(false) }
     var showSavePlace by remember { mutableStateOf(false) }
     var placeName by remember { mutableStateOf("") }
     var savingPlace by remember { mutableStateOf(false) }
     var savedMsg by remember { mutableStateOf<String?>(null) }
     var savedIsError by remember { mutableStateOf(false) }
     var routeEstimate by remember(person.id) { mutableStateOf<RouteTrafficEstimate?>(null) }
-    var elocPin by remember(pin.lat, pin.lon) { mutableStateOf<String?>(null) }
+    var elocPin by remember(person.id, streetX, streetY) { mutableStateOf<String?>(null) }
     var routeStops by remember(person.id) { mutableStateOf<List<RoutePoiItem>>(emptyList()) }
 
     val matchedPlace = remember(m.places, pin.lat, pin.lon) {
@@ -126,9 +130,9 @@ fun MemberDetailOverlay(
             ArrivalEngine.haversineMeters(pin.lat, pin.lon, it.lat, it.lon) > maxOf(it.radiusMeters + 150.0, 250.0)
         }
     }
-    LaunchedEffect(person.id, targetDestPlace?.id, (pin.lat * 400).roundToInt(), (pin.lon * 400).roundToInt()) {
+    LaunchedEffect(person.id, fresh, manualDestId, targetDestPlace?.id, (pin.lat * 400).roundToInt(), (pin.lon * 400).roundToInt()) {
         val dest = targetDestPlace
-        if (dest == null || age > 900) {
+        if (dest == null || !fresh || (saver && manualDestId == null)) {
             routeEstimate = null
             onRouteEstimate(null)
             return@LaunchedEffect
@@ -145,7 +149,7 @@ fun MemberDetailOverlay(
     }
     val canRemoveMatched = matchedPlace != null && m.currentUid != null && matchedPlace.createdBy == m.currentUid
 
-    LaunchedEffect(pin.lat, pin.lon) {
+    LaunchedEffect(person.id, streetX, streetY) {
         val rev = mapplsReverseGeocode(pin.lat, pin.lon)
         elocPin = rev?.mapplsPin
         val mapplsAddr = rev?.formattedAddress?.takeIf { addr -> addr.count { it == ',' } >= 3 }
@@ -157,7 +161,7 @@ fun MemberDetailOverlay(
 
     LaunchedEffect(routeEstimate?.encodedGeometry) {
         val geom = routeEstimate?.encodedGeometry.orEmpty()
-        if (geom.isBlank()) {
+        if (saver || geom.isBlank()) {
             routeStops = emptyList()
             return@LaunchedEffect
         }
@@ -488,6 +492,9 @@ fun MemberDetailOverlay(
                                         color = colors.onSurfaceVariant,
                                     )
                                 }
+                            }
+                            if (!fresh && pin.battery in 0..14 && pin.charging == false) {
+                                Text("Low battery. Location updates may be paused.", color = wfColors.statusWarning)
                             }
                             if (movement != null) {
                                 val modeAnim = remember(pin.travel, pin.speed, age) {

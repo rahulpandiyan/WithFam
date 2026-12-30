@@ -29,6 +29,7 @@ class LiveLocationService : Service(), LocationListener {
             private set
         var currentTrip by mutableStateOf<AutoTrip?>(null)
             private set
+        internal fun refreshTripHistory(updated: List<AutoTrip>) { recentTrips = updated }
         var recentTrips by mutableStateOf<List<AutoTrip>>(emptyList())
             private set
         var recentHabits by mutableStateOf<List<HabitEvent>>(emptyList())
@@ -97,6 +98,23 @@ class LiveLocationService : Service(), LocationListener {
     private var sent: Location? = null
     private var still = 0
     private var interval = 0L
+    private val connectivity by lazy { getSystemService(android.net.ConnectivityManager::class.java) }
+    private val network = object : android.net.ConnectivityManager.NetworkCallback() {
+        private var lost = false
+        override fun onLost(network: android.net.Network) { lost = true }
+        override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+            if (lost && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                lost = false
+                scope.launch {
+                    if (active.isNotEmpty() && !paused && allowed()) {
+                        sent = null
+                        promptSample()
+                        refreshPower()
+                    }
+                }
+            }
+        }
+    }
     private var uploading = false
     private var watchdog: Job? = null
     private var circleId: String? = null
@@ -114,16 +132,20 @@ class LiveLocationService : Service(), LocationListener {
     // Balanced providers may go silent indoors. Bound each expensive retry and
     // back off after failure instead of keeping high accuracy on indefinitely.
     private fun scheduleCheck(period: Long) {
+        if (paused) return
         watchdog?.cancel()
         watchdog = scope.launch {
             var wait = period
             while (isActive) {
                 delay(LocationPolicy.watchdog(wait, SystemClock.elapsedRealtime()<viewingUntil,lowPower()))
-                if (!checkAccess()) return@launch
+                if (paused || !checkAccess()) return@launch
                 checkIdleTrip(SystemClock.elapsedRealtime())
-                wait = if (wait <= 15000L) {
+                wait = if (lowPower() && boost == null) {
+                    maxOf(30000L, LocationPolicy.interval(still,true))
+                } else if (wait <= 15000L) {
                     if (!lowPower() && SystemClock.elapsedRealtime()<viewingUntil) 20000L else 180000L
                 } else 15000L
+                if (paused) return@launch
                 update(if (wait == 15000L) "Refreshing location" else "No reliable fix · retrying later")
                 configure(wait)
             }
@@ -134,14 +156,64 @@ class LiveLocationService : Service(), LocationListener {
 
     private val powerUpdates=kotlinx.coroutines.channels.Channel<SharedPower>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private var lastPower: SharedPower?=null
-    private var lastCircleAlertPower: SharedPower?=null
-    private fun SharedPower.isLowOrCritical() = level == BatteryBand.LOW || level == BatteryBand.CRITICAL
+    private var paused = false
+    private var observedPower: SharedPower? = null
+
+    private fun applyReserve() {
+        val power = observedPower ?: return
+        if (active.isEmpty() || prefs.contains("stop") || !allowed()) return
+        val safety = RideGuard.ui.let { it.active && !it.practice }
+        val pause = power.pauseRoutine(boost != null, safety)
+        if (pause == paused) return
+        paused = pause
+        if (pause) {
+            watchdog?.cancel()
+            autoStart?.cancel()
+            cancelRequests()
+            interval = 0
+            transport.stop()
+            probe.close()
+            hints.close()
+            previous = null
+            sent = null
+            activityHint = null
+            motion = MotionState.UNKNOWN
+            still = 0
+            trips.reset()
+            hintUntil = 0L
+            pauseUntilStop = false
+            tripTracker.finishNow(System.currentTimeMillis())?.let {
+                recentTrips = AutoTripStore.prepend(this, it.trip)
+            }
+            currentTrip = null
+            drive = null
+            update("Background location paused. Plug in to resume.")
+        } else if (checkAccess()) {
+            probe = newProbe()
+            hints = TrackingHints(this)
+            refreshHints()
+            configure(if (boost != null) 10000 else 15000)
+            scheduleCheck(interval)
+            update("Waiting for a fresh location")
+        }
+    }
+
     fun refreshPower(force: Boolean=true) {
         if (active.isEmpty()) return
         val current=BatteryHealth.fromAndroid(this)
         val pct=current.percent ?: return
         lastFix = lastFix?.copy(battery = pct, charging = current.charging)
         val value=SharedPower(pct,current.charging)
+        observedPower = value
+        applyReserve()
+        val key = "reserveNotice." + CheckInApi.auth.currentUser?.uid
+        if (value.reserve && !prefs.getBoolean(key,false)) {
+            WithFamNotifications.showEventNotification(this, UUID.randomUUID().toString(),
+                "BATTERY_LOW", "Charge your phone ($pct% left)",
+                if (paused) "Background location paused. Plug in to resume sharing."
+                else "Location updates will pause after your safety check. Plug in to keep sharing.")
+            prefs.edit().putBoolean(key,true).apply()
+        } else if (!value.reserve && prefs.contains(key)) prefs.edit().remove(key).apply()
         if (force || value!=lastPower) {
             lastPower=value
             powerUpdates.trySend(value)
@@ -153,8 +225,11 @@ class LiveLocationService : Service(), LocationListener {
 
     override fun onCreate() {
         super.onCreate()
+        hints = TrackingHints(this)
+        probe = newProbe()
         recentTrips = AutoTripStore.load(this)
         recentHabits = DrivingHabitStore.load(this)
+        runCatching { connectivity.registerDefaultNetworkCallback(network) }
         registerReceiver(powerReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         scope.launch {
             for (power in powerUpdates) {
@@ -170,22 +245,7 @@ class LiveLocationService : Service(), LocationListener {
                         try { withContext(Dispatchers.IO) { api.sendPower(id,power) } }
                         catch (_: IOException) { failures.add(id) }
                     }
-                    // Also publish LOW / CRITICAL battery once per band transition to the circle events
-                    // so every family member receives the alert in-app and via FCM push. (Never CHARGING.)
-                    val alertType = power.alertAfter(lastCircleAlertPower)
-                    if (alertType != null && active.isNotEmpty()) {
-                        lastCircleAlertPower = power
-                        val cid = circleId
-                        if (cid != null) {
-                            runCatching {
-                                withContext(Dispatchers.IO) {
-                                    api.publishManualEvent(cid, alertType, power.percent.toString())
-                                }
-                            }
-                        }
-                    } else if (!power.isLowOrCritical()) {
-                        lastCircleAlertPower = power
-                    }
+                    // sendPower writes one alert per authorized viewer in the same transaction.
                     pending=failures
                 }
                 if (pending.isNotEmpty() && power==lastPower) lastPower=null
@@ -207,7 +267,8 @@ class LiveLocationService : Service(), LocationListener {
 
     val ride by lazy {
         RideGuard(this,scope,api) {
-            if (active.isNotEmpty() && allowed()) {
+            applyReserve()
+            if (!paused && active.isNotEmpty() && allowed()) {
                 if (rideBurst() && !lowPower() && interval>10000L) {
                     configure(10000L)
                     scheduleCheck(interval)
@@ -223,6 +284,7 @@ class LiveLocationService : Service(), LocationListener {
         val trip = currentTrip
         return when {
             active.isEmpty() -> status
+            paused -> "Background location paused. Plug in to resume."
             boost != null -> "SOS · Live location with $audience"
             RideGuard.ui.active && !RideGuard.ui.practice -> "Ride check · Sharing with $audience"
             trip != null && audience.isNotEmpty() -> "On a trip (${trip.mode}) · Sharing with $audience"
@@ -239,6 +301,7 @@ class LiveLocationService : Service(), LocationListener {
         lastNotificationBody = body
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_withfam_notification)
+            .setColor(android.graphics.Color.parseColor("#FF596A"))
             .setContentTitle("WithFam")
             .setContentText(body).setContentIntent(open).setOnlyAlertOnce(true)
             .setShowWhen(false)
@@ -247,7 +310,7 @@ class LiveLocationService : Service(), LocationListener {
     }
 
     private fun update(text: String) {
-        status = text
+        status = if (paused) "Background location paused. Plug in to resume." else text
         if (active.isEmpty()) return
         // GPS uploads change internal status much more often than the visible audience.
         val body = notificationBody()
@@ -314,6 +377,7 @@ class LiveLocationService : Service(), LocationListener {
             if (previous == null) acquireUntil=SystemClock.elapsedRealtime()+35000L
             running=this
             refreshPower()
+            if (paused) update(status)
             refreshHints()
             watchPlaces()
             configure(if (lowPower()) 15000 else 5000)
@@ -391,7 +455,7 @@ class LiveLocationService : Service(), LocationListener {
         }
     }
 
-    private val hints by lazy { TrackingHints(this) }
+    private lateinit var hints: TrackingHints
     private val fused by lazy { com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(this) }
     private var callback: com.google.android.gms.location.LocationCallback? = null
     private var fallback = false
@@ -400,10 +464,9 @@ class LiveLocationService : Service(), LocationListener {
     private var boost: Job? = null
     private var nextBoost=0L
     private var acquireUntil = 0L
-    private val probe by lazy {
-        MotionProbe(this) { walking ->
+    private lateinit var probe: MotionProbe
+    private fun newProbe() = MotionProbe(this) { walking ->
             if (walking) motionHint(MotionState.WALKING) else promptSample()
-        }
     }
     private var lastHint = -60000L
 
@@ -411,6 +474,7 @@ class LiveLocationService : Service(), LocationListener {
         getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) in 0..20
 
     fun refreshHints() {
+        if (paused) return
         if (active.isNotEmpty()) probe.arm()
         if (active.isNotEmpty()) hints.refresh(arrivalEngines.values.map { it.place })
     }
@@ -430,6 +494,42 @@ class LiveLocationService : Service(), LocationListener {
             ?: arrivalEngines.values.firstOrNull {
                 ArrivalEngine.haversineMeters(fix.lat, fix.lon, it.place.lat, it.place.lon) <= it.place.entryRadiusMeters
             }?.place?.label
+    }
+
+    private var routineJob: Job? = null
+    private var nextRoutineAttempt = 0L
+    private fun checkRoutine(trip: AutoTrip) {
+        val uid = CheckInApi.auth.currentUser?.uid ?: return
+        val cid = circleId ?: return
+        val key = "automaticArrival.$uid"
+        val last = "lastArrivalCheck.$uid"
+        val elapsed = SystemClock.elapsedRealtime()
+        if (!prefs.getBoolean(key,false) || prefs.getString(last,null) == trip.id ||
+            elapsed < nextRoutineAttempt || routineJob?.isActive == true || arrivalEngines.isEmpty()) return
+        nextRoutineAttempt = elapsed + 30000L
+        val places = arrivalEngines.values.map { it.place }
+        val history = recentTrips
+        routineJob = scope.launch {
+            val prediction = withContext(Dispatchers.Default) {
+                predictRoutine(uid,trip,places,history,ArrivalHistoryStore.load(this@LiveLocationService),
+                    System.currentTimeMillis())
+            } ?: return@launch
+            if (paused || !prefs.getBoolean(key,false) || currentTrip?.id != trip.id ||
+                uid != CheckInApi.auth.currentUser?.uid || !checkAccess()) return@launch
+            try {
+                val started = withContext(Dispatchers.IO) {
+                    api.startTimer(cid,prediction.place.id,prediction.due,uid)
+                }
+                prefs.edit().putString(last,trip.id).apply()
+                if (started) {
+                    val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+                        .format(java.util.Date(prediction.due))
+                    WithFamNotifications.showEventNotification(this@LiveLocationService,
+                        "routine-"+trip.id,"JOURNEY","Arrival check for "+prediction.place.label,
+                        "Your circle will be notified at $time if arrival is unconfirmed. Tap to review or cancel.")
+                }
+            } catch (_: IOException) { nextRoutineAttempt = SystemClock.elapsedRealtime()+60000L }
+        }
     }
 
     private fun checkIdleTrip(nowElapsed: Long) {
@@ -517,6 +617,7 @@ class LiveLocationService : Service(), LocationListener {
     }
 
     fun motionHint(state: MotionState, hint: Travel?=null) {
+        if (paused) return
         if (active.isEmpty() || !allowed()) return
         activityHint = hint
         motion = state
@@ -532,6 +633,7 @@ class LiveLocationService : Service(), LocationListener {
     }
 
     private fun promptSample() {
+        if (paused) return
         val now = SystemClock.elapsedRealtime()
         if (active.isEmpty() || !allowed() || interval <= 15000 || now-lastHint < 10000) return
         lastHint=now
@@ -550,6 +652,8 @@ class LiveLocationService : Service(), LocationListener {
                 sosMode(false)
             }
         }
+        applyReserve()
+        if (paused) return
         configure(if (enabled) 10000 else LocationPolicy.interval(still,lowPower()))
         scheduleCheck(interval)
         update(status)
@@ -562,6 +666,7 @@ class LiveLocationService : Service(), LocationListener {
     }
 
     private fun configure(period: Long) {
+        if (paused) return
         if (period == interval) return
         interval = period
         cancelRequests()
@@ -598,6 +703,7 @@ class LiveLocationService : Service(), LocationListener {
     }
 
     override fun onLocationChanged(point: Location) {
+        if (paused) return
         if (!checkAccess()) return
         if (active.none { point.time >= validFrom.getValue(it) }) {
             update("Waiting for a fix after sharing began")
@@ -629,6 +735,7 @@ class LiveLocationService : Service(), LocationListener {
                     !currentRide.submitting) ride.stop(currentRide.message.ifEmpty { "Trip ended after three minutes at rest." })
             }
         }
+        if (paused) return
         val selected=Travel.choice(RideGuard.ui.chosenMode)
         val neural=transport.observe(point.measuredSpeed(), !lowPower() && point.accuracy<=30 &&
             SystemClock.elapsedRealtime()-elapsed in 0..5000 && selected==null &&
@@ -636,7 +743,15 @@ class LiveLocationService : Service(), LocationListener {
         val guess=TransportFusion.combine(point.measuredSpeed() ?: 0.0,ride.label,neural)
         val inferred=if (guess==Travel.CYCLE && hint==Travel.RIDE) guess else hint?.takeUnless { it==Travel.STILL } ?: guess
         val fine=selected ?: guess?.takeIf { (speed ?: 0f)>2.5f && hint!=Travel.CYCLE && it in setOf(Travel.CAR,Travel.MOTO,Travel.BUS,Travel.RAIL,Travel.AUTO) }
-        val activity=Travel.estimate(point.measuredSpeed(),inferred,fine)
+        val rawActivity=Travel.estimate(point.measuredSpeed(),inferred,fine)
+        val activity = if (selected == null && rawActivity in listOf(Travel.RIDE,Travel.CAR)) {
+            val uid = CheckInApi.auth.currentUser?.uid
+            val activeTrip = currentTrip
+            if (uid != null && activeTrip != null && prefs.getBoolean("learn.$uid",true)) {
+                val corrected = prefs.getStringSet("corrected.$uid",emptySet()).orEmpty()
+                commutePrediction(activeTrip,recentTrips.filter { it.id in corrected }) ?: rawActivity
+            } else rawActivity
+        } else rawActivity
         val matchedPlaceLabel = arrivalEngines.values.firstOrNull { it.presence == PlacePresence.INSIDE }?.place?.label
             ?: arrivalEngines.values.firstOrNull {
                 ArrivalEngine.haversineMeters(point.latitude, point.longitude, it.place.lat, it.place.lon) <= it.place.entryRadiusMeters
@@ -664,11 +779,15 @@ class LiveLocationService : Service(), LocationListener {
         )) {
             is AutoTripEvent.Started -> {
                 currentTrip = evt.trip
+                if (point.accuracy <= 30 && SystemClock.elapsedRealtime()-elapsed in 0..5000 && boost == null)
+                    checkRoutine(evt.trip)
                 lastTripMoveElapsed = elapsed
                 update(status)
             }
             is AutoTripEvent.Updated -> {
                 currentTrip = evt.trip
+                if (point.accuracy <= 30 && SystemClock.elapsedRealtime()-elapsed in 0..5000 && boost == null)
+                    checkRoutine(evt.trip)
                 if ((point.measuredSpeed() ?: 0.0) >= 2.0 || (distance >= 25f && point.accuracy <= 40f)) {
                     lastTripMoveElapsed = elapsed
                 }
@@ -693,6 +812,7 @@ class LiveLocationService : Service(), LocationListener {
                 }
             }
         }
+        if (paused) return
         val powerNow=BatteryHealth.fromAndroid(this)
         lastFix=point.localPin().copy(travel=activity,battery=powerNow.percent,charging=powerNow.charging)
         val shareMode=true
@@ -743,12 +863,17 @@ class LiveLocationService : Service(), LocationListener {
         val clearLabel=sentTravel!=null && !shareMode
         val changed=sharedTravel!=sentTravel && sharedTravel!=null && last!=null &&
             elapsed-last.elapsedRealtimeNanos/1000000>=4500L
+        // Preserve stops, mode changes, place events, and emergency updates.
+        if (prefs.getBoolean("travelDataSaver",false) && boost == null && RideGuard.ui.deadline == 0L && !rideBurst() &&
+            last != null && !changed && !stopped && !clearLabel &&
+            elapsed - last.elapsedRealtimeNanos / 1000000 < 30000L) return
         if (uploading || last != null && !changed && !stopped && !clearLabel && !LocationPolicy.shouldSend(elapsed - last.elapsedRealtimeNanos / 1000000,
                 last.distanceTo(point), point.accuracy, last.accuracy, policyInterval)) return
         uploading = true
         scope.launch {
             try {
                 for (id in active.toList()) {
+                    if (paused) break
                     if (id !in active || point.time < validFrom.getValue(id) || System.currentTimeMillis() >= recipients.getValue(id).first) continue
                     try {
                         withContext(Dispatchers.IO) { api.upload(id, point, getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),sharedTravel) }
@@ -756,7 +881,7 @@ class LiveLocationService : Service(), LocationListener {
                         if (e.code == 403 || e.code == 401) active = active - id else throw e
                     }
                 }
-                if (active.isEmpty()) stopSelf() else {
+                if (active.isEmpty()) stopSelf() else if (!paused) {
                     sentTravel=sharedTravel
                     sent = point
                     update("Sharing active")
@@ -820,7 +945,16 @@ class LiveLocationService : Service(), LocationListener {
             point.measuredSpeed(), SystemClock.elapsedRealtime() - elapsedMillis)
         val emitted = arrivalEngines.values.mapNotNull { it.evaluate(fix) }
         if (emitted.isNotEmpty()) {
-            emitted.firstOrNull { it.type == PlaceTransitionType.ARRIVED }?.let { arrived ->
+            val arrivals = emitted.filter { it.type == PlaceTransitionType.ARRIVED }
+            val owner = CheckInApi.auth.currentUser?.uid
+            for (arrival in arrivals) scope.launch(Dispatchers.IO) {
+                for (wait in listOf(0L,5000L,20000L,60000L)) {
+                    delay(wait)
+                    if (owner == null || owner != CheckInApi.auth.currentUser?.uid) break
+                    if (runCatching { api.closeTimer(arrival = arrival) }.isSuccess) break
+                }
+            }
+            arrivals.firstOrNull()?.let { arrived ->
                 if (currentTrip != null || trips.travelling) {
                     finishCurrentTrip(arrived.placeLabel)
                 }
@@ -848,6 +982,7 @@ class LiveLocationService : Service(), LocationListener {
     override fun onProviderEnabled(provider: String) = update("Waiting for location")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
     override fun onDestroy() {
+        runCatching { connectivity.unregisterNetworkCallback(network) }
         unregisterReceiver(powerReceiver)
         powerUpdates.close()
         active = emptySet()

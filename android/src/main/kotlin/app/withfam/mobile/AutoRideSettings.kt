@@ -9,7 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
 @Composable
-private fun TravelOption(title: String, detail: String, checked: Boolean, change: (Boolean) -> Unit) {
+internal fun TravelOption(title: String, detail: String, checked: Boolean, change: (Boolean) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -63,7 +63,7 @@ internal fun AutoRideSettings(f: Family?, prefs: SharedPreferences) {
         ) { value ->
             learn = value
             val edit = prefs.edit().putBoolean("learn.$uid", value)
-            if (!value) edit.remove("centers.$uid")
+            if (!value) edit.remove("centers.$uid").remove("corrected.$uid")
             edit.apply()
             LiveLocationService.running?.ride?.forgetTraining()
         }
@@ -71,7 +71,7 @@ internal fun AutoRideSettings(f: Family?, prefs: SharedPreferences) {
         if (learn) {
             TextButton(
                 onClick = {
-                    prefs.edit().remove("centers.$uid").apply()
+                    prefs.edit().remove("centers.$uid").remove("corrected.$uid").apply()
                     LiveLocationService.running?.ride?.forgetTraining()
                 },
             ) {

@@ -47,7 +47,7 @@ private fun PreferenceRow(icon: ImageVector, label: String, summary: String = ""
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(23.dp), tint = tint)
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.titleSmall, color = if (signOut) tint else c.onSurface)
+            Text(words(label), style = MaterialTheme.typography.titleSmall, color = if (signOut) tint else c.onSurface)
             if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
         }
     }
@@ -100,7 +100,7 @@ internal fun SettingsScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(::back) { Icon(Iconsax.Outline.Add,"Back",Modifier.size(30.dp).rotate(45f),tint=colors.onSurface) }
-                Text(page.title,Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,color=colors.onSurface)
+                Text(words(page.title),Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,color=colors.onSurface)
                 if(page==PreferencePage.Home) Signature(Modifier.width(96.dp),WithFamTheme.isDark)
             }
             Column(Modifier.fillMaxWidth().weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
@@ -115,17 +115,18 @@ internal fun SettingsScreen(
                             Avatar(Person("self",m.name.orEmpty(),photo=family?.photo),Ink,62.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(m.name.orEmpty(),style=MaterialTheme.typography.titleMedium)
-                                Text("Edit personal details",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
+                                Text(words("Edit personal details"),style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
                             }
                         }
-                        PreferenceGroup("Your circle") {
+                        PreferenceGroup(words("Your circle")) {
                             PreferenceRow(Iconsax.Outline.Map, "Saved places", action = onPlaces)
                             PreferenceDivider()
                             PreferenceRow(Iconsax.Outline.Car, "Crash detection") { page = PreferencePage.Rides }
                             PreferenceDivider()
                             PreferenceRow(Iconsax.Outline.Call, "Emergency contacts") { page = PreferencePage.Contacts }
                         }
-                        PreferenceGroup("This phone") {
+                        TravelPreferences()
+                        PreferenceGroup(words("This phone")) {
                             PreferenceRow(Iconsax.Outline.Notification, "Notifications") {
                                 val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -137,7 +138,7 @@ internal fun SettingsScreen(
                                 page = PreferencePage.Permissions
                             }
                         }
-                        Text("Appearance", Modifier.padding(start = 4.dp, top = 22.dp, bottom = 9.dp),
+                        Text(words("Appearance"), Modifier.padding(start = 4.dp, top = 22.dp, bottom = 9.dp),
                             style = MaterialTheme.typography.titleMedium)
                         CircleTabs(ThemeMode.entries.map { it.label }, ThemeMode.entries.indexOf(themeMode)) {
                             onThemeChange(ThemeMode.entries[it])
@@ -158,7 +159,7 @@ internal fun SettingsScreen(
                             CircleNumber(m,family.myPhone.orEmpty())
                         }
                         HorizontalDivider()
-                        Text("Sign out",style=MaterialTheme.typography.titleMedium)
+                        Text(words("Sign out"),style=MaterialTheme.typography.titleMedium)
                         OutlinedButton({confirm=true},enabled=!m.busy,modifier=Modifier.fillMaxWidth()) {
                             Icon(Iconsax.Outline.Logout,null,Modifier.size(20.dp),tint=colors.error)
                             Spacer(Modifier.width(8.dp))
@@ -177,16 +178,16 @@ internal fun SettingsScreen(
         if(confirm) {
             AlertDialog(
                 onDismissRequest = { confirm = false },
-                title = { Text("Sign out?") },
-                text = { Text("Signing out stops location sharing from this phone. Your circle and saved places will stay in your account.") },
+                title = { Text(words("Sign out?")) },
+                text = { Text(words("Signing out stops location sharing from this phone. Your circle and saved places will stay in your account.")) },
                 confirmButton = {
                     TextButton({ confirm = false; m.signOut() }, enabled = !m.busy) {
-                        Text("Sign out", color = colors.error)
+                        Text(words("Sign out"), color = colors.error)
                     }
                 },
                 dismissButton = {
                     TextButton({ confirm = false }) {
-                        Text("Cancel", color = colors.onSurface)
+                        Text(words("Cancel"), color = colors.onSurface)
                     }
                 },
             )
@@ -206,12 +207,12 @@ private fun CircleNumber(m: FamilyModel, current:String) {
         return
     }
     val valid = profilePhone(value)
-    FamField(value,{value=it.take(20)},label={Text("Mobile number")},
+    FamField(value,{value=it.take(20)},label={Text(words("Mobile number"))},
         keyboardOptions=KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Phone),
         supportingText={Text("Include your country code. Your circle can call this number. Clear it to remove it.")},
         isError=value.isNotBlank() && valid==null)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        OutlinedButton({editing=false},Modifier.weight(1f),enabled=!m.busy) { Text("Cancel",color=MaterialTheme.colorScheme.onSurface) }
+        OutlinedButton({editing=false},Modifier.weight(1f),enabled=!m.busy) { Text(words("Cancel"),color=MaterialTheme.colorScheme.onSurface) }
         Button({m.changeNumber(value)},Modifier.weight(1f),enabled=!m.busy && (valid ?: "")!=current && (valid!=null || value.isBlank()),
             elevation=actionDepth()) { Text(if(value.isBlank()) "Remove" else "Save") }
     }

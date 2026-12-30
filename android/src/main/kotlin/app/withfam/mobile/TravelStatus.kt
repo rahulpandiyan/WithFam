@@ -7,6 +7,12 @@ enum class Travel(val badge: String) {
     RIDE("Riding"), CAR("Car"), MOTO("Motorbike"), BUS("Bus"), RAIL("Train"), AUTO("Auto"), MOVING("Moving");
 
     companion object {
+        // A walking-speed reading with uncertainty spanning zero is weak
+        // evidence for both the movement label and the costly sensor burst.
+        fun reliableSpeed(speed: Double, uncertainty: Float?): Boolean =
+            speed in 0.0..75.0 && (uncertainty == null ||
+                (uncertainty in 0f..3f && (speed < .65 || uncertainty < speed)))
+
         fun modeTransition(before: Double?, after: Double): Boolean =
             before!=null && abs(after-before)>=4.0 && (min(before,after)<2.5 ||
                 max(before,after)>=2*min(before,after))
@@ -150,6 +156,6 @@ internal fun Pin.sheetMovement(age: Long, place: CirclePlace?, includeHeading: B
     val direction=heading?.takeIf { includeHeading && age in 0..120 && it in 0.0..360.0 && cleaned > 0 }?.let {
         listOf("N","NE","E","SE","S","SW","W","NW")[(it/45).roundToInt()%8]
     }
-    val mode = travelLabel(age)?.takeUnless { cleaned == 0 && it in setOf(Travel.MOVING.badge, Travel.WALK.badge) }
+    val mode = travelLabel(age)?.takeUnless { cleaned == 0 && it == Travel.MOVING.badge }
     return listOfNotNull(mode, kmh, direction).joinToString(" · ").ifEmpty { null }
 }

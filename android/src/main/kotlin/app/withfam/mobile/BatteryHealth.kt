@@ -91,7 +91,12 @@ object BatteryHealth {
 
 internal data class SharedPower(val percent:Int,val charging:Boolean) {
     val level get()=BatteryHealth.classify(percent,charging,false)
+    val reserve get() = !charging && percent in 0..14
+    fun pauseRoutine(sos: Boolean, safetyCheck: Boolean) = reserve && !sos && !safetyCheck
+
     fun alertAfter(previous: SharedPower?): String? {
+        if (reserve && previous?.reserve != true && level==BatteryBand.LOW) return "BATTERY_LOW"
+        if (previous?.reserve==true && !reserve) return null
         if (previous?.level==level) return null
         return when(level) {
             BatteryBand.LOW -> if (previous?.level==BatteryBand.CRITICAL) null else "BATTERY_LOW"

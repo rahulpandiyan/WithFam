@@ -457,6 +457,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                 }
                 withTimeoutOrNull(4_000L) { done.await() }
             }
+            runCatching { withContext(Dispatchers.IO) { api.closeTimer() } }
             CheckInApi.auth.signOut()
             runCatching {
                 androidx.credentials.CredentialManager.create(app)
@@ -524,7 +525,8 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         alerts.forEach { alert ->
             if (ArrivalHistoryStore.shouldAlert(getApplication(), alert)) {
                 ArrivalHistoryStore.markAlerted(getApplication(), alert)
-                WithFamNotifications.showLateArrivalNotification(getApplication(), alert)
+                val matchedPerson = family?.people?.find { it.id == alert.pattern.subject }
+                WithFamNotifications.showLateArrivalNotification(getApplication(), alert, matchedPerson)
             }
         }
     }
@@ -570,6 +572,7 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                                     title = WithFamNotifications.formatTitle(ev.type, ev.subjectName, ev.placeLabel),
                                     body = WithFamNotifications.formatBody(ev.type, ev.placeLabel, ev.observedAt),
                                     subjectUid = ev.subject,
+                                    person = family?.people?.find { it.id == ev.subject },
                                 )
                             }
                         } else {

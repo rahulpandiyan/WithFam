@@ -273,7 +273,7 @@ fun assessTraffic(
     ageSeconds: Long,
     atSavedPlace: Boolean,
 ): TrafficCondition? {
-    if (atSavedPlace || ageSeconds > 180L || ageSeconds < -30L) return null
+    if (atSavedPlace || ageSeconds !in 0..120) return null
     val speedMps = pin.speed ?: return null
     val travel = pin.travel
     if (travel == Travel.WALK || travel == Travel.RUN || travel == Travel.STILL || travel == Travel.CYCLE || travel == Travel.RAIL) return null

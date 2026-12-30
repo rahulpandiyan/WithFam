@@ -40,9 +40,9 @@ class ArrivalPatternModelTest {
             zone = zone,
         )
         assertEquals(1, alerts.size)
-        assertTrue(alerts.first().title.contains("unconfirmed"))
-        assertTrue(alerts.first().title.contains("Rahul"))
-        assertTrue(alerts.first().title.contains("Home"))
+        assertEquals("Rahul", alerts.first().title)
+        assertTrue(alerts.first().body.contains("Not at Home yet"))
+        assertTrue(alerts.first().body.contains("usually"))
 
         // If Rahul already arrived today -> NO alert!
         val arrivedEvent = CircleEvent(

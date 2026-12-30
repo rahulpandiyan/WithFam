@@ -55,62 +55,6 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.max
 
-/**
- * Optional arrival-timer state machine (PRD FR-17, FR-18).
- * Never infers danger or safety from silence; missing evidence is shown as
- * "Arrival not confirmed by <time>".
- */
-enum class JourneyState { ACTIVE, ARRIVED, CANCELLED, OVERDUE }
-
-data class PlannedJourney(
-    val id: String,
-    val destinationLabel: String,
-    val startedAt: Instant,
-    val deadlineAt: Instant,
-    val graceMinutes: Int = 10,
-    val modeLabel: String = "Status-only",
-    val state: JourneyState = JourneyState.ACTIVE,
-)
-
-object JourneyStore {
-    private const val PREF_KEY = "active_journey_json"
-
-    fun load(context: Context): PlannedJourney? {
-        val raw = runCatching {
-            EncryptedCheckInQueueStore(context).preferences.getString(PREF_KEY, null)
-        }.getOrNull() ?: return null
-        return runCatching {
-            val o = JSONObject(raw)
-            PlannedJourney(
-                id = o.getString("id"),
-                destinationLabel = o.getString("destination"),
-                startedAt = Instant.parse(o.getString("startedAt")),
-                deadlineAt = Instant.parse(o.getString("deadlineAt")),
-                graceMinutes = o.optInt("graceMinutes", 10),
-                modeLabel = o.optString("mode", "Status-only"),
-                state = runCatching { JourneyState.valueOf(o.getString("state")) }.getOrDefault(JourneyState.ACTIVE),
-            )
-        }.getOrNull()
-    }
-
-    fun save(context: Context, journey: PlannedJourney?) {
-        val editor = EncryptedCheckInQueueStore(context).preferences.edit()
-        if (journey == null) {
-            editor.remove(PREF_KEY).apply()
-            return
-        }
-        val json = JSONObject()
-            .put("id", journey.id)
-            .put("destination", journey.destinationLabel)
-            .put("startedAt", journey.startedAt.toString())
-            .put("deadlineAt", journey.deadlineAt.toString())
-            .put("graceMinutes", journey.graceMinutes)
-            .put("mode", journey.modeLabel)
-            .put("state", journey.state.name)
-        editor.putString(PREF_KEY, json.toString()).apply()
-    }
-}
-
 private val timeFmt = DateTimeFormatter.ofPattern("h:mm a").withZone(ZoneId.systemDefault())
 private val tripDateFmt = DateTimeFormatter.ofPattern("MMM d · h:mm a").withZone(ZoneId.systemDefault())
 
@@ -235,7 +179,6 @@ fun JourneysScreen(
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val wfColors = WithFamTheme.colors
-    var journey by remember { mutableStateOf(JourneyStore.load(context)) }
     var now by remember { mutableStateOf(Instant.now()) }
     val currentTrip = LiveLocationService.currentTrip
     val nowMillis = now.toEpochMilli()
@@ -259,14 +202,6 @@ fun JourneysScreen(
     LaunchedEffect(Unit) {
         while (true) {
             now = Instant.now()
-            val cur = journey
-            if (cur != null && cur.state == JourneyState.ACTIVE &&
-                now.isAfter(cur.deadlineAt.plusSeconds(cur.graceMinutes * 60L))
-            ) {
-                val overdue = cur.copy(state = JourneyState.OVERDUE)
-                journey = overdue
-                JourneyStore.save(context, overdue)
-            }
             delay(10_000)
         }
     }
@@ -279,6 +214,8 @@ fun JourneysScreen(
     if (currentTrip != null) {
         LiveAutoTripCard(trip = currentTrip)
     }
+
+    JourneyTools(m, myLocalTrips, now.toEpochMilli())
 
     // 3. Show late-arrival alerts ONLY when someone is actually overdue (learning stays silent!).
     LateArrivalsCard(m.lateArrivalAlerts, peers, m.pins, m.places)
@@ -487,11 +424,11 @@ fun JourneysScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Rides", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Text(words("Rides"), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     Text(totalRides.toString(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = colors.onSurface)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Total km", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Text(words("Total km"), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     Text(
                         if (totalKm >= 1000.0) String.format(Locale.US, "%.1f", totalKm / 1000.0)
                         else if (totalKm > 0.0) String.format(Locale.US, "%.1f", totalKm / 1000.0)
@@ -572,7 +509,7 @@ fun JourneysScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Crash detection", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                        Text(words("Crash detection"), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
                         Surface(shape = CircleShape, color = statusColor.copy(alpha = 0.14f)) {
                             Text(
                                 statusLabel,
@@ -594,44 +531,6 @@ fun JourneysScreen(
         }
     }
 
-    // Legacy active timer banner shown ONLY if an old timer is still running.
-    val active = journey
-    if (active != null && (active.state == JourneyState.ACTIVE || active.state == JourneyState.OVERDUE)) {
-        val isOverdue = active.state == JourneyState.OVERDUE
-        val warning = wfColors.statusWarning
-        ModernCard(border = BorderStroke(1.5.dp, if (isOverdue) warning else colors.primary)) {
-            Text(
-                if (isOverdue) "Arrival not confirmed by ${timeFmt.format(active.deadlineAt)}"
-                else "Timer to ${active.destinationLabel}",
-                style = MaterialTheme.typography.titleMedium,
-                color = if (isOverdue) warning else colors.onSurface,
-            )
-            Text(
-                "${active.modeLabel} · Started ${timeFmt.format(active.startedAt)} · Expected by ${timeFmt.format(active.deadlineAt)}",
-                color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        val done = active.copy(state = JourneyState.ARRIVED)
-                        journey = done
-                        JourneyStore.save(context, done)
-                    },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                ) { Text("Arrived", style = MaterialTheme.typography.labelLarge) }
-                OutlinedButton(
-                    onClick = {
-                        val cancelled = active.copy(state = JourneyState.CANCELLED)
-                        journey = cancelled
-                        JourneyStore.save(context, cancelled)
-                    },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                ) { Text("Cancel", color = colors.error) }
-            }
-        }
-    }
 }
 
 private fun memberAvatarColor(id: String): Color {
@@ -1334,7 +1233,7 @@ internal fun MemberTripsScreen(
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(days.first().format(fmt), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                                    Text("Today", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                                    Text(words("Today"), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                                 }
                             } else {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -6,7 +6,20 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.LocusId
 import android.content.pm.PackageManager
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
@@ -25,19 +38,20 @@ import java.util.UUID
  * Deduplicates by eventId so FCM + live Firestore listener never alert twice.
  */
 object WithFamNotifications {
-    const val POWER_CHANNEL = "battery_updates_v4"
-    const val ARRIVED_CHANNEL = "place_arrived_v7"
-    const val DEPARTED_CHANNEL = "place_departed_v7"
-    const val DRIVE_START_CHANNEL = "drive_start_v7"
-    const val TRIP_SUMMARY_CHANNEL = "trip_summary_v4"
-    const val ROUTINE_CHANNEL = "routine_alerts_v4"
-    const val SOS_CHANNEL = "sos_alerts_v7"
+    const val POWER_CHANNEL = "battery_updates_v5"
+    const val ARRIVED_CHANNEL = "place_arrived_v8"
+    const val DEPARTED_CHANNEL = "place_departed_v8"
+    const val DRIVE_START_CHANNEL = "drive_start_v8"
+    const val TRIP_SUMMARY_CHANNEL = "trip_summary_v5"
+    const val ROUTINE_CHANNEL = "routine_alerts_v5"
+    const val SOS_CHANNEL = "sos_alerts_v8"
 
     private const val SEEN_KEY = "seen_event_ids"
     private const val DEVICE_ID_KEY = "fcm_device_id"
 
-    private fun soundUri(context: Context, resId: Int): Uri =
-        Uri.parse("android.resource://${context.packageName}/$resId")
+    // Use resource NAME URI (not numeric R.raw ID) so sounds never break when AAPT2 renumbers resources.
+    private fun soundUri(context: Context, rawName: String): Uri =
+        Uri.parse("android.resource://${context.packageName}/raw/$rawName")
 
     private fun notifAudio(usage: Int = AudioAttributes.USAGE_NOTIFICATION): AudioAttributes =
         AudioAttributes.Builder()
@@ -65,63 +79,154 @@ object WithFamNotifications {
             "place_arrived_v4", "place_departed_v4", "drive_start_v4", "sos_alerts_v4",
             "place_arrived_v5", "place_departed_v5", "drive_start_v5", "sos_alerts_v5",
             "place_arrived_v6", "place_departed_v6", "drive_start_v6", "sos_alerts_v6",
+            "place_arrived_v7", "place_departed_v7", "drive_start_v7", "sos_alerts_v7",
             "battery_updates_v2", "trip_summary_v2", "routine_alerts_v2",
             "battery_updates_v3", "trip_summary_v3", "routine_alerts_v3",
+            "battery_updates_v4", "trip_summary_v4", "routine_alerts_v4",
         ).forEach { nm.deleteNotificationChannel(it) }
 
         nm.createNotificationChannel(
             NotificationChannel(POWER_CHANNEL, "Family battery alerts", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Plays when a family member's battery is low or very low."
-                setSound(soundUri(context, R.raw.wf_low_battery), notifAudio())
+                setSound(soundUri(context, "wf_low_battery"), notifAudio())
                 enableVibration(true)
             }
         )
         nm.createNotificationChannel(
             NotificationChannel(ARRIVED_CHANNEL, "Place check-ins", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Plays when a family member arrives at a saved place."
-                setSound(soundUri(context, R.raw.wf_arrived), notifAudio())
+                setSound(soundUri(context, "wf_arrived"), notifAudio())
                 enableVibration(true)
             }
         )
         nm.createNotificationChannel(
             NotificationChannel(DEPARTED_CHANNEL, "Place departures", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Plays when a family member leaves a saved place."
-                setSound(soundUri(context, R.raw.wf_departed), notifAudio())
+                setSound(soundUri(context, "wf_departed"), notifAudio())
                 enableVibration(true)
             }
         )
         nm.createNotificationChannel(
             NotificationChannel(DRIVE_START_CHANNEL, "Trip started", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Plays when a family member starts a trip or drive."
-                setSound(soundUri(context, R.raw.wf_drive_start), notifAudio())
+                setSound(soundUri(context, "wf_drive_start"), notifAudio())
                 enableVibration(true)
             }
         )
         nm.createNotificationChannel(
             NotificationChannel(SOS_CHANNEL, "SOS safety alerts", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Manual SOS and unanswered ride checks."
-                setSound(soundUri(context, R.raw.wf_alert), notifAudio(AudioAttributes.USAGE_ALARM))
+                setSound(soundUri(context, "wf_alert"), notifAudio(AudioAttributes.USAGE_ALARM))
                 enableVibration(true)
             }
         )
         nm.createNotificationChannel(
             NotificationChannel(TRIP_SUMMARY_CHANNEL, "Trip complete", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Summary of distance, duration, and speed after a ride ends."
-                setSound(soundUri(context, R.raw.wf_drive_complete), notifAudio())
+                setSound(soundUri(context, "wf_drive_complete"), notifAudio())
                 enableVibration(true)
             }
         )
         nm.createNotificationChannel(
             NotificationChannel(ROUTINE_CHANNEL, "Late arrival reminders", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Reminds you when a family member has not reached a usual place on time."
-                setSound(soundUri(context, R.raw.wf_general_alert), notifAudio())
+                setSound(soundUri(context, "wf_general_alert"), notifAudio())
                 enableVibration(true)
             }
         )
     }
 
+    private val CORAL_INT = Color.parseColor("#FF596A")
+    private val PLUM_INT = Color.parseColor("#46273F")
+    private val SOS_RED_INT = Color.parseColor("#B91F37")
+
+    /** Renders a crisp circular member photo (with Coral Pop ring + real WithFam app icon badge) for notifications. */
+    fun avatarBitmap(context: Context, person: Person?, fallbackName: String, type: String = "", sizePx: Int = 192): Bitmap {
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val cx = sizePx / 2f
+        val cy = sizePx / 2f
+        val avatarR = sizePx * 0.49f
+        val ringW = sizePx * 0.025f
+        val innerR = avatarR - ringW
+
+        val rawPhoto = person?.photo?.toBytes()?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        }
+        val ringColor = if (type == "SOS" || type == "RIDE_CHECK") SOS_RED_INT else CORAL_INT
+        canvas.drawCircle(cx, cy, avatarR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = ringColor })
+        if (rawPhoto != null) {
+            val circleBmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val cc = Canvas(circleBmp)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            cc.drawCircle(cx, cy, innerR, p)
+            p.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+            val side = minOf(rawPhoto.width, rawPhoto.height)
+            val sx = (rawPhoto.width - side) / 2
+            val sy = (rawPhoto.height - side) / 2
+            cc.drawBitmap(rawPhoto, Rect(sx, sy, sx + side, sy + side), Rect((cx - innerR).toInt(), (cy - innerR).toInt(), (cx + innerR).toInt(), (cy + innerR).toInt()), p)
+            canvas.drawBitmap(circleBmp, 0f, 0f, null)
+            circleBmp.recycle()
+        } else {
+            canvas.drawCircle(cx, cy, innerR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PLUM_INT })
+            val initial = (person?.name?.ifBlank { fallbackName } ?: fallbackName).trim().firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = sizePx * 0.39f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = tp.fontMetrics
+            canvas.drawText(initial, cx, cy - (fm.ascent + fm.descent) / 2f, tp)
+        }
+        // Android Conversation API draws the official WithFam smallIcon badge cleanly at bottom-right.
+        return out
+    }
+
+    private fun applyConversationStyle(
+        context: Context,
+        builder: Notification.Builder,
+        senderKey: String,
+        title: String,
+        body: String,
+        avatar: Bitmap,
+        launchIntent: Intent,
+        timestampMs: Long = System.currentTimeMillis(),
+    ) {
+        val shortcutId = "wf_member_${senderKey.ifBlank { title.lowercase() }}"
+        val icon = Icon.createWithBitmap(avatar)
+        val sender = android.app.Person.Builder()
+            .setKey(shortcutId)
+            .setName(title)
+            .setIcon(icon)
+            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val sm = context.getSystemService(ShortcutManager::class.java)
+                val shortcutIntent = Intent(launchIntent).apply {
+                    action = Intent.ACTION_VIEW
+                }
+                val shortcut = ShortcutInfo.Builder(context, shortcutId)
+                    .setShortLabel(title.take(24).ifBlank { "Family" })
+                    .setLongLived(true)
+                    .setPerson(sender)
+                    .setIcon(icon)
+                    .setIntent(shortcutIntent)
+                    .build()
+                sm?.pushDynamicShortcut(shortcut)
+            }
+            builder.setShortcutId(shortcutId)
+            builder.setLocusId(LocusId(shortcutId))
+        }
+        val selfPerson = android.app.Person.Builder().setName("You").build()
+        val style = Notification.MessagingStyle(selfPerson)
+            .addMessage(body, timestampMs, sender)
+        builder.setStyle(style)
+        builder.setLargeIcon(avatar)
+    }
+
     /** Alerts family members gently when someone misses a learned arrival window (once per day per place). */
-    fun showLateArrivalNotification(context: Context, alert: LateArrivalAlert) {
+    fun showLateArrivalNotification(context: Context, alert: LateArrivalAlert, person: Person? = null) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
@@ -142,15 +247,18 @@ object WithFamNotifications {
             launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notif = Notification.Builder(context, ROUTINE_CHANNEL)
+        val avatar = avatarBitmap(context, person, alert.pattern.subjectName, "LATE_ARRIVAL")
+        val builder = Notification.Builder(context, ROUTINE_CHANNEL)
             .setSmallIcon(R.drawable.ic_withfam_notification)
+            .setColor(CORAL_INT)
             .setContentTitle(alert.title)
             .setContentText(alert.body)
-            .setStyle(Notification.BigTextStyle().bigText(alert.body))
+            .setShowWhen(true)
             .setContentIntent(openIntent)
             .setAutoCancel(true)
-            .setCategory(Notification.CATEGORY_STATUS)
-            .build()
+            .setCategory(Notification.CATEGORY_MESSAGE)
+        applyConversationStyle(context, builder, alert.pattern.subject, alert.title, alert.body, avatar, launchIntent)
+        val notif = builder.build()
         nm.notify(notifId, notif)
     }
 
@@ -169,10 +277,10 @@ object WithFamNotifications {
             trip.endPlace != null -> "To ${trip.endPlace}"
             else -> "${trip.mode} trip"
         }
-        val title = "Ride finished · $route"
+        val title = "Trip complete"
         val body = buildString {
-            append("$dist in ${trip.durationMinutes} min")
-            if (trip.avgSpeedKmh > 0) append(" · Avg ${trip.avgSpeedKmh} km/h")
+            append("🏁 $route · $dist in ${trip.durationMinutes} min")
+            if (trip.avgSpeedKmh > 0) append(" · Avg ${trip.avgSpeedKmh}")
             if (trip.peakSpeedKmh > 0) append(" · Top ${trip.peakSpeedKmh} km/h")
         }
         val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -191,6 +299,7 @@ object WithFamNotifications {
         )
         val notif = Notification.Builder(context, TRIP_SUMMARY_CHANNEL)
             .setSmallIcon(R.drawable.ic_withfam_notification)
+            .setColor(CORAL_INT)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
@@ -227,6 +336,7 @@ object WithFamNotifications {
         title: String,
         body: String,
         subjectUid: String = "",
+        person: Person? = null,
     ) {
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -243,7 +353,7 @@ object WithFamNotifications {
         val channel = channelForType(type)
         val targetTab = when (type) {
             "RIDE_CHECK", "RIDE_REPLY", "SOS" -> "safety"
-            "ARRIVED", "DEPARTED" -> "map"
+            "ARRIVED", "DEPARTED", "BATTERY_LOW", "BATTERY_CRITICAL" -> "map"
             else -> "journeys"
         }
         val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -261,46 +371,41 @@ object WithFamNotifications {
             launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notif = Notification.Builder(context, channel)
+        val avatar = avatarBitmap(context, person, title, type)
+        val builder = Notification.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_withfam_notification)
+            .setColor(if (type == "SOS" || type == "RIDE_CHECK") SOS_RED_INT else CORAL_INT)
             .setContentTitle(title)
             .setContentText(body)
+            .setShowWhen(true)
+            .setGroup("wf_family_alerts")
+            .setGroupAlertBehavior(Notification.GROUP_ALERT_CHILDREN)
             .setContentIntent(openIntent)
             .setAutoCancel(true)
-            .setCategory(if (type == "SOS") Notification.CATEGORY_ALARM else Notification.CATEGORY_STATUS)
-            .build()
+            .setCategory(if (type == "SOS") Notification.CATEGORY_ALARM else Notification.CATEGORY_MESSAGE)
+        applyConversationStyle(context, builder, subjectUid, title, body, avatar, launchIntent)
+        val notif = builder.build()
         nm.notify(eventId.hashCode(), notif)
     }
 
-    fun formatTitle(type: String, subjectName: String, placeLabel: String): String = when (type) {
-        "BATTERY_LOW" -> "$subjectName has a low battery"
-        "BATTERY_CRITICAL" -> "$subjectName has very low battery"
-        "ARRIVED" -> "$subjectName arrived at $placeLabel"
-        "DEPARTED" -> "$subjectName left $placeLabel"
-        "TRIP_START" -> "$subjectName started a trip"
-        "TRIP_END" -> "$subjectName finished a trip"
-        "RIDE_CHECK" -> "Check on $subjectName"
-        "RIDE_REPLY" -> "$subjectName responded"
-        "SOS" -> "SOS from $subjectName"
-        else -> "Update from $subjectName"
-    }
+    /** Clean, scannable title: just the family member's name (Android already shows app name + timestamp). */
+    fun formatTitle(type: String, subjectName: String, placeLabel: String): String =
+        subjectName.trim().ifBlank { "Family member" }
 
-    private val eventClock = java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US)
-        .withZone(java.time.ZoneId.systemDefault())
-
+    /** Short, clear, catchy status line with expressive emoji and no redundant clock time. */
     fun formatBody(type: String, placeLabel: String, observedAt: java.time.Instant? = null): String {
-        val atTime = observedAt?.let { " at ${eventClock.format(it)}" }.orEmpty()
+        val place = placeLabel.trim().ifBlank { "saved place" }
         return when (type) {
-            "BATTERY_LOW", "BATTERY_CRITICAL" -> if (placeLabel.isNotBlank()) "$placeLabel% battery remaining." else "Battery is running low."
-            "ARRIVED" -> "Reached ${placeLabel.ifBlank { "saved place" }}$atTime."
-            "DEPARTED" -> "Left ${placeLabel.ifBlank { "saved place" }}$atTime."
-            "TRIP_START" -> if (placeLabel.isNotBlank()) "Heading to $placeLabel." else "On the move."
-            "TRIP_END" -> placeLabel.ifBlank { "Trip completed." }
-            "RIDE_CHECK" -> "No reply after a possible impact. Please call. A crash is unconfirmed."
-            "RIDE_REPLY" -> "They responded to the ride check. Contact them for details."
-            "SOS" -> if (placeLabel.isNotBlank()) "Manual SOS near $placeLabel. Call or check in now."
-            else "Manual SOS triggered. Call or check in now."
-            else -> "Open WithFam to view details."
+            "BATTERY_LOW" -> if (placeLabel.isNotBlank()) "⚠️ Low battery · ${placeLabel.trim()}% left" else "⚠️ Low battery"
+            "BATTERY_CRITICAL" -> if (placeLabel.isNotBlank()) "⚠️ Very low battery · ${placeLabel.trim()}% left" else "⚠️ Very low battery"
+            "ARRIVED" -> "📍 Now at $place"
+            "DEPARTED" -> "💨 Just left $place"
+            "TRIP_START" -> if (placeLabel.isNotBlank()) "🛵 On the way to ${placeLabel.trim()}" else "🛵 On the move"
+            "TRIP_END" -> "🏁 ${placeLabel.trim().ifBlank { "Trip complete" }}"
+            "RIDE_CHECK" -> "⚠️ Possible impact (unconfirmed) — please call"
+            "RIDE_REPLY" -> "✅ Responded to ride check"
+            "SOS" -> if (placeLabel.isNotBlank()) "🚨 Needs help near ${placeLabel.trim()}" else "🚨 Needs help right now"
+            else -> "Open WithFam for details"
         }
     }
 }
@@ -324,10 +429,27 @@ class WithFamMessagingService : FirebaseMessagingService() {
         val subjectName = data["subjectName"].orEmpty().ifBlank { "Family member" }
         val placeLabel = data["placeLabel"].orEmpty().ifBlank { if (type in setOf("ARRIVED", "DEPARTED")) "saved place" else "" }
         val observedAt = data["observedAt"]?.toLongOrNull()?.let { java.time.Instant.ofEpochMilli(it) }
-        val title = message.notification?.title?.takeIf { it.isNotBlank() }
+        val title = data["title"]?.takeIf { it.isNotBlank() }
+            ?: message.notification?.title?.takeIf { it.isNotBlank() }
             ?: WithFamNotifications.formatTitle(type, subjectName, placeLabel)
-        val body = message.notification?.body?.takeIf { it.isNotBlank() }
+        val body = data["body"]?.takeIf { it.isNotBlank() }
+            ?: message.notification?.body?.takeIf { it.isNotBlank() }
             ?: WithFamNotifications.formatBody(type, placeLabel, observedAt)
-        WithFamNotifications.showEventNotification(applicationContext, eventId, type, title, body, subjectUid)
+        val person = if (subjectUid.isNotBlank()) runCatching {
+            val prefs = EncryptedCheckInQueueStore(applicationContext).preferences
+            val raw = prefs.getString("cached_family", null)
+            val cid = raw?.let { org.json.JSONObject(it).optString("id") }?.takeIf { it.isNotBlank() }
+            if (cid != null) {
+                val snap = com.google.android.gms.tasks.Tasks.await(
+                    com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                        .collection("wfCircles").document(cid)
+                        .collection("members").document(subjectUid).get(),
+                    2500L,
+                    java.util.concurrent.TimeUnit.MILLISECONDS,
+                )
+                Person(subjectUid, snap.getString("name").orEmpty().ifBlank { subjectName }, false, snap.getBlob("photo"))
+            } else null
+        }.getOrNull() else null
+        WithFamNotifications.showEventNotification(applicationContext, eventId, type, title, body, subjectUid, person)
     }
 }

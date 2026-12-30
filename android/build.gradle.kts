@@ -39,8 +39,8 @@ android {
         applicationId = "app.withfam.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "0.6.21"
+        versionCode = 37
+        versionName = "0.6.25"
         resValue("string", "mapbox_access_token", mapboxAccessToken)
         buildConfigField("String", "MAP_PROVIDER", "\"$mapProvider\"")
     }

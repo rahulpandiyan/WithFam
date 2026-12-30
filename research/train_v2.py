@@ -210,6 +210,10 @@ def export_forest(forest):
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--evaluate-only', action='store_true')
+    evaluate_only = parser.parse_args().evaluate_only
     print('trips.npz sha256', sha('build/trips.npz'))
     print('uci-har.zip sha256', sha('build/uci-har.zip'))
     a, y5, users = windows()
@@ -245,6 +249,12 @@ def main():
     rf.fit(x23[is_train], y5[is_train])
     models['rf5_spec23'] = (rf, 5, lambda xx: xx)
 
+    if evaluate_only:
+        # Compare the three Android groups without replacing the shipped forest.
+        grouped = RandomForestClassifier(n_estimators=60, max_depth=8,
+            min_samples_leaf=5, class_weight='balanced', random_state=7, n_jobs=-1)
+        grouped.fit(x23[is_train], y3[is_train])
+        models['rf3_spec23'] = (grouped, 3, lambda xx: xx)
     print('\n-- VALIDATION (model selection here only) --')
     results = {}
     for name, (model, ncl, sel) in models.items():
@@ -259,6 +269,7 @@ def main():
         p = model.predict_proba(sel(x23[is_test]))
         evaluate(name, p, y5[is_test], users[is_test], ncl)
 
+    if evaluate_only: return
     # Follow-up: refit the selected model on train+val and export it for
     # Android. Random forest -> flattened node arrays (RideForest.kt);
     # Stop if the selected model requires a different Android scorer.

@@ -154,6 +154,11 @@ fun rememberFamilyMapState(m: FamilyModel): FamilyMapState {
     )
 }
 
+internal fun interpolatePin(start: Pin, target: Pin, fraction: Float) = target.copy(
+    lat = start.lat + (target.lat - start.lat) * fraction,
+    lon = start.lon + (target.lon - start.lon) * fraction,
+)
+
 @Composable
 internal fun movingPin(target: Pin): Pin {
     var displayed by remember { mutableStateOf(target) }
@@ -171,10 +176,7 @@ internal fun movingPin(target: Pin): Pin {
             var lastFrame = -1f
             animate(0f, 1f, animationSpec = tween(duration, easing = LinearEasing)) { fraction, _ ->
                 if ((fraction - lastFrame) * duration >= 32) {
-                    displayed = target.copy(
-                        lat = start.lat + (target.lat - start.lat) * fraction,
-                        lon = start.lon + (target.lon - start.lon) * fraction,
-                    )
+                    displayed = interpolatePin(start, target, fraction)
                     lastFrame = fraction
                 }
             }
@@ -1282,7 +1284,8 @@ internal fun AnimatedPinTravelBadges(
         val badgeDp = if (item.selected) 35.dp else 29.dp
         val iconDp = if (item.selected) 30.dp else 25.dp
         val halfPx = (badgeDp.value * density) / 2f
-        val pinCy = item.tipYPx - (pointerH - 2f * density) - outerR
+        // The bitmap anchor includes the 2 dp padding below the pointer.
+        val pinCy = item.tipYPx - pointerH - outerR
         val centerX = item.tipXPx + outerR * 0.78f
         val centerY = pinCy - outerR * 0.56f
         Surface(

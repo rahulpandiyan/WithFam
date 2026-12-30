@@ -56,7 +56,8 @@ object TravelMode {
 
     fun classify(vector: DoubleArray): String? {
         val probs=probabilities(vector) ?: return null
-        if (probs[2]>=.80) return "Car"
+        // The forest lacks auto-rickshaw and motorcycle labels. A high car
+        // score alone cannot disambiguate them. Let fusion refine the group.
         return grouped(probs.map { ln(it+1e-12) })
     }
 

@@ -42,7 +42,7 @@ import kotlin.math.*
 import kotlinx.coroutines.*
 
 fun Location.measuredSpeed(): Double? = speed.toDouble().takeIf {
-    hasSpeed() && it in 0.0..75.0 && (!hasSpeedAccuracy() || speedAccuracyMetersPerSecond <= 3f)
+    hasSpeed() && Travel.reliableSpeed(it, if (hasSpeedAccuracy()) speedAccuracyMetersPerSecond else null)
 }
 fun Location.measuredHeading(): Double? = bearing.toDouble().takeIf {
     hasBearing() && it in 0.0..<360.0 && (measuredSpeed() ?: 0.0) >= 1.0 &&
@@ -369,7 +369,7 @@ fun MemberRow(
 ) {
     val context = LocalContext.current
     val address = locality(pin)
-    val fresh = age <= 120
+    val fresh = age in 0..120
     val statusLine = when {
         arrivedAt != null -> {
             val since = formatSinceTime(arrivedAt)
@@ -377,7 +377,8 @@ fun MemberRow(
         }
         else -> formatLastUpdated(age, verbose = false)
     }
-    val detail = pin.sheetMovement(age, matchedPlace).orEmpty()
+    val detail = if (!fresh && pin.battery in 0..14 && pin.charging == false)
+        "Low battery. Updates may be paused." else pin.sheetMovement(age, matchedPlace).orEmpty()
     val colors = MaterialTheme.colorScheme
     val rowBg = if (selected) colors.primaryContainer else WithFamTheme.colors.sheetSurface
     val isDark = WithFamTheme.isDark

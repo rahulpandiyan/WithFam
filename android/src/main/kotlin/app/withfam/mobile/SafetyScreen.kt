@@ -75,7 +75,7 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "Circle SOS",
+                        words("Circle SOS"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = colors.onSurface,
@@ -91,7 +91,7 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
                     onClick = { onOpenSos(true) },
                     contentPadding = PaddingValues(horizontal = 10.dp),
                 ) {
-                    Text("Practice", color = colors.onSurface, fontWeight = FontWeight.SemiBold)
+                    Text(words("Practice"), color = colors.onSurface, fontWeight = FontWeight.SemiBold)
                 }
             }
             Button(
@@ -103,7 +103,7 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
             ) {
                 Icon(Iconsax.Outline.Danger, null, Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Open SOS", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(words("Open SOS"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -111,7 +111,7 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
     // 2. Actionable roadside connect tools (Share exact location + NHAI 1033 tow/patrol dispatch).
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "Roadside actions",
+            words("Roadside actions"),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = colors.onSurface,
@@ -120,7 +120,7 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
             QuickActionTile(
                 icon = Iconsax.Outline.Share,
                 tint = Coral,
-                title = "Share spot",
+                title = words("Share spot"),
                 subtitle = "Send live pin",
                 modifier = Modifier.weight(1f),
                 onClick = {
@@ -142,7 +142,7 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
             QuickActionTile(
                 icon = Iconsax.Outline.TruckFast,
                 tint = Color(0xFFD97706),
-                title = "Highway tow",
+                title = words("Highway tow"),
                 subtitle = "NHAI 1033 crane",
                 modifier = Modifier.weight(1f),
                 onClick = {
@@ -208,7 +208,7 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            "Nearby services",
+            words("Nearby services"),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = colors.onSurface,
@@ -297,7 +297,7 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
     // 4. Apple-clean Emergency contacts card (overlapping avatars + '+' button).
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Emergency contacts",
+            words("Emergency contacts"),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = colors.onSurface,
