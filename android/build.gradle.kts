@@ -22,6 +22,7 @@ val mapProvider = (providers.gradleProperty("withfam.mapProvider").orNull ?: "hy
 val useMappls = mapProvider == "mappls"
 require(mapProvider in setOf("mappls","mapbox","hybrid"))
 val usePlaceServices = mapProvider != "mapbox"
+val phoneAbisOnly = providers.gradleProperty("withfam.phoneAbisOnly").orNull?.toBoolean() == true
 if (usePlaceServices) {
     apply(plugin = "com.mappls.services.android")
 }
@@ -45,6 +46,11 @@ android {
         versionName = "0.6.31"
         resValue("string", "mapbox_access_token", mapboxAccessToken)
         buildConfigField("String", "MAP_PROVIDER", "\"$mapProvider\"")
+        if (phoneAbisOnly) {
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
+        }
     }
     sourceSets {
         getByName("main") {
@@ -53,6 +59,14 @@ android {
         }
     }
     buildTypes {
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
         create("pilot") {
             initWith(getByName("release"))
             isDebuggable = false
