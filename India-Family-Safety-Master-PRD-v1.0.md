@@ -613,3 +613,57 @@ All links are direct source references from this research; web accessed 25 Dec 2
 Approve only R0 discovery and reliability prototype now. R1 depends on measured feasibility, consent/security architecture, explicit policy path and user demand. Public safety offering requires validated gates and review. The long-term product may grow into a family safety network, but a trustworthy, status-first, voluntary journey experience is the first product to prove.
 
 **Product owner approval:** pending • **Security/privacy/legal review:** pending • **Implementation and measured tests:** pending.
+
+
+---
+
+## 18. v1.1 Addendum — Research-Backed Safety, Commute, Senior & Trust Requirements (1 Jan 2027)
+
+Added following competitive review (**Life360** + user complaints, **Paralino**, **OpenFamily**, **Kin-Tracker**, **GroupTrack**, **Grid**, **OwnTracks**, **Traccar**, **Dawarich**, **Hauk**, **Apple Check In**, **Noonlight**, **Pixel Personal Safety**, **Samsung Safety & Emergency**, **112 India / T-Safe**, **Safetipin**, **bSafe**, **Snug Safety**) and the local academic plan. All items preserve WithFam's adult-only, voluntary, honest-limits, zero-data-broker principles.
+
+| PRD | Feature | Priority | Honest Specification & Guardrails |
+|---|---|---|---|
+| FR-41 | **Human Alert Acknowledgement** | P0 | Add visible delivery + ownership states on SOS, Ride Check, and Overdue Arrival alerts (`Sent` → `Delivered` → `Seen by <Name> · Calling now`). One-tap **`I’m checking on them`** notifies the circle to avoid duplicate panic calls. Never mark silence as "safe". |
+| FR-42 | **Nearby Quota Resilience & Fallback** | P0 | Persist `nearbyCache` to disk (30–60 min TTL per ~500 m cell), skip redundant fallback calls on `HTTP 403` / quota errors, surface honest limit message instead of "none found", and offer a one-tap **Search in Google Maps** fallback (`geo:lat,lon?q=...`). |
+| FR-43 | **Offline SMS SOS Fallback** | P0 | When cellular data is unavailable (basements, lifts, highways), provide a one-tap `ACTION_SENDTO` pre-filled SMS containing last known GPS, Maps link, observation timestamp, battery %, and optional cab/auto plate note. User-initiated only; no hidden background SMS. |
+| FR-44 | **Last-Seen Context Label** | P0 | Replace bare stale timestamps (e.g. `"2 h ago"`) with honest context where available: `"Last seen near Indiranagar · Battery 18% · Connection lost"`. Explicitly distinguish paused, offline, and low-power reserve. |
+| FR-45 | **Passenger vs Driver Trip Toggle** | P0 | On any recorded trip, allow one-tap **`I was a passenger`** (or `Bus / Auto / Metro`) correction that excludes that ride from personal road habit stats (`Overspeeding`, `Phone use`, `Quick pickup`, `Sudden brake`). Addresses Life360's top false-blame complaint. |
+| FR-46 | **Cab / Auto Safety Card** | P1 | Optional user-entered vehicle plate number (e.g. `KA 01 AB 1234`), driver name/photo note, and gentle boarding checklist attached to an active trip & Circle SOS draft. No unverified Vahan scraping or guarantee claims. |
+| FR-47 | **Safety Check-In Timer ("Walk With Me")** | P1 | Quick `15 / 30 / 60 min` timer (Pixel Personal Safety pattern) reusing `wfTimers`. User confirms safe with tap or PIN before expiry; if missed, server notifies circle `"Check-in unconfirmed"` with last permitted location. |
+| FR-48 | **Route Deviation Gentle Nudge** | P1 | Active trips with a chosen destination only: if phone moves `> 500 m` off-route for `> 2 min`, show a quiet local prompt (`"Detour detected — everything okay?"` → `All good` / `Open SOS`). Never auto-escalates without consent or missed check-in. |
+| FR-49 | **Quick SOS Widget & Quick Settings Tile** | P1 | Home-screen widget and Android Quick Settings tile opening **SOS** or **Safety Check-In Timer** in one tap without searching the app drawer. |
+| FR-50 | **Fake Incoming Call Deterrent** | P1 | Local-only realistic incoming call screen (custom caller label like `"Dad"` / `"Amma"`, optional 10 s delay) to calmly step out of an uncomfortable cab or situation. Zero network calls, zero recording. |
+| FR-51 | **Daily Parent Check-In (Senior Mode)** | P1 | Optional once-a-day gentle prompt (e.g., `9:00 AM`) with a large **`Good morning · I’m OK`** pill. If missed past grace period, notifies circle to call. Paired with large-touch UI, Kannada/Hindi labels, and no intrusive inactivity spyware claims. |
+| FR-52 | **Encrypted Emergency & Medical ID Card** | P1 | Local Keystore-encrypted card in **Safety** (blood group, allergies, key medicines, preferred hospital, family numbers) plus guided shortcut to Android's native **Lock Screen Medical Info** so first responders can view it while locked. |
+| FR-53 | **Muted Phone Help (Honest OS Guidance)** | P1 | Because Android blocks third-party apps from reliably bypassing Silent/DND without intrusive overrides, show a helpful tip/shortcut for Google **Find My Device (`Play Sound`)** inside a member's sheet when they are at Home and unreachable. |
+| FR-54 | **Biometric App Lock & One-Tap Safety Reset** | P1 | Optional fingerprint/face unlock guarding WithFam or sensitive actions (Bubble, invites, member removal, export/delete). Add one-tap **`Safety Reset`** (pause all sharing, revoke outgoing grants, cancel pending invites, sign out other devices). |
+| FR-55 | **Invite Preview, Revocation & Pause Invites** | P1 | Show `"Joining '<Circle Name>' · Created by <Owner>"` before redeeming an invite code; let admins list/cancel unused codes and toggle **`Pause new invites`**. |
+| FR-56 | **Hold-to-Release SOS + Optional Duress PIN** | P2 | Optional hold-while-walking trigger inside **SOS**: releasing without entering a 4-digit PIN within 15 s starts Circle SOS silently. Optional Duress PIN dismisses UI visually while quietly triggering Circle SOS (*explicitly document that it cannot guarantee safety if someone watches closely or controls the device*). |
+| FR-57 | **Automatic Privacy Zones (Auto-Bubble)** | P2 | Allow saving specific places (e.g. Gym, Hostel, Friend's house) as **Bubble Zones** that automatically activate honest `~1 km` Bubble mode on entry and lift it on exit (inspired by Paralino). |
+
+### Build Waves
+1. **Wave 1 (Quick Wins):** FR-42 (Nearby `403` + disk cache + Google Maps fallback) · FR-43 (Offline SMS SOS fallback) · FR-44 (Last-seen context label) · FR-41 (Human Alert Acknowledgement) · FR-45 (Passenger vs Driver toggle).
+2. **Wave 2 (India Commute & Everyday Safety):** FR-46 (Cab/Auto Safety Card) · FR-47 (Safety Check-In Timer) · FR-49 (Quick SOS Widget / QS Tile) · FR-50 (Fake Incoming Call) · FR-52 (Encrypted Medical ID Card) · FR-53 (Muted Phone Help).
+3. **Wave 3 (Privacy, Senior & Security Moat):** FR-07 (Status-only mode) · FR-54 (Biometric Lock + Safety Reset) · FR-55 (Invite Preview & Pause) · FR-51 (Daily Parent Check-In) · FR-25 (Kannada + Hindi) · FR-48 (Route Deviation Nudge).
+4. **Wave 4 (Scale & Research):** FR-34 (Expiring Web Guest Trip Link) · FR-36 (Multiple Circles) · FR-56 (Hold-to-Release + Duress PIN) · FR-57 (Auto Privacy Zones) · E2EE payloads · 6-phone India battery benchmark.
+
+### Anti-Patterns Explicitly Excluded
+- Selling location or driving telemetry to data brokers/insurers (Life360 Arity backlash).
+- Punitive location-disabled alerts (`"X turned off location!"`).
+- Penalizing bus/auto/car passengers for driving habits.
+- Paywalling core SOS, Bubble privacy, or battery alerts.
+- Fake/spoofed GPS coordinates or claiming unconfirmed silence means `"safe"`.
+- Hidden background tracking, raw always-on sensor logging, or automatic `112` dialing without human confirmation.
+
+### Implementation Status Addendum (Waves 1–6 Completed)
+- **Wave 1 (`FR-41`–`FR-46`):** Shipped & verified live on `emulator-5554`; `acks` Firestore rules deployed.
+- **Wave 2 (`FR-47`, `FR-49`, `FR-50`, `FR-52`, `FR-53`):** Shipped & verified live (`FakeCallScreen`, `SafetyCheckTimer`, `MedicalIdStore`, `WithFamSosTileService`, Find My Device card).
+- **Wave 3 (`FR-07`, `FR-25`, `FR-48`, `FR-51`, `FR-54`, `FR-55`):** Shipped & verified live (`StatusOnlyStore`, `Safety reset` without biometric lock per user choice, invite preview/revoke/pause, `DAILY_OK`, `RouteDeviationDetector`, 5-language table).
+- **Wave 4 (`FR-34`, `FR-36`, `FR-56`, `FR-57`):** Shipped & verified live (`wfGuestLinks/{token}`, `MultiCircleStore`, salted SHA-256 Cancel + Duress PIN, `AutoBubbleStore`).
+- **Wave 5 & 6 (Security, Play Store & Hosting):**
+  - Real `AES-256-GCM` encryption (`WithFamCrypto`) with Android Keystore device key + `#k=` QR key-exchange helpers; `MedicalIdStore` double-sealed; `NearbyDiskCache` encrypted.
+  - `READ_CONTACTS` removed (uses system Contact Picker); Android 12+ `data_extraction_rules.xml` & `backup_rules.xml` added.
+  - Mandatory in-app **`Delete account & data`** + **`Export my data (JSON)`** (`FR-27`).
+  - Firebase Hosting live at `https://withfam-ec54d.web.app` (`/privacy/`, `/delete-account/`, `/trip/<token>` with `noindex, nofollow, noarchive` and `X-Frame-Options: DENY`).
+  - Modern Coral Pop squircle-dot QR code (`CustomQrCode`) verified via ZXing.
+  - See [docs/play-store-checklist.md](docs/play-store-checklist.md) and [docs/prd-status.md](docs/prd-status.md) for remaining Play Console manual steps and 6-phone India OEM benchmark.

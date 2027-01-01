@@ -378,7 +378,7 @@ internal fun FamilyNearby(state: FamilyMapState, onPlaces: () -> Unit, onMember:
         Text("Who’s closest?", style=MaterialTheme.typography.titleLarge)
         if (target == null) {
             Text("Save a place to see who’s already there and who’s nearby.",color=colors.onSurfaceVariant)
-            Button(onClick=onPlaces) { Text("Add a place") }
+            ClayButton(label = "Add a place", modifier = Modifier.fillMaxWidth(), height = 46.dp, onClick = onPlaces)
             return@Column
         }
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {

@@ -18,9 +18,11 @@ plugins {
     id("com.google.gms.google-services") version "4.4.2"
 }
 
-val mapProvider = (providers.gradleProperty("withfam.mapProvider").orNull ?: "mappls").lowercase()
+val mapProvider = (providers.gradleProperty("withfam.mapProvider").orNull ?: "hybrid").lowercase()
 val useMappls = mapProvider == "mappls"
-if (useMappls) {
+require(mapProvider in setOf("mappls","mapbox","hybrid"))
+val usePlaceServices = mapProvider != "mapbox"
+if (usePlaceServices) {
     apply(plugin = "com.mappls.services.android")
 }
 
@@ -39,13 +41,14 @@ android {
         applicationId = "app.withfam.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 37
-        versionName = "0.6.25"
+        versionCode = 43
+        versionName = "0.6.31"
         resValue("string", "mapbox_access_token", mapboxAccessToken)
         buildConfigField("String", "MAP_PROVIDER", "\"$mapProvider\"")
     }
     sourceSets {
         getByName("main") {
+            java.srcDir(if (usePlaceServices) "src/placeServices/kotlin" else "src/noPlaceServices/kotlin")
             java.srcDir(if (useMappls) "src/mappls/kotlin" else "src/mapbox/kotlin")
         }
     }
@@ -83,11 +86,12 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    if (useMappls) {
+    if (usePlaceServices) {
         implementation(platform("com.mappls.sdk:mappls-bom:2.0.4"))
-        implementation("com.mappls.sdk:mappls-android-sdk")
+        if (useMappls) implementation("com.mappls.sdk:mappls-android-sdk")
         implementation("com.mappls.sdk:rest-apis")
-    } else {
+    }
+    if (!useMappls) {
         implementation("com.mapbox.maps:android-ndk27:11.37.1")
     }
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")

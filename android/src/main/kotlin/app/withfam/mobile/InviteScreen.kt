@@ -163,9 +163,9 @@ internal fun InviteScreen(
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Image(
-                                                painter = painterResource(R.drawable.wf_invite),
+                                                painter = painterResource(R.drawable.header_3d_invite),
                                                 contentDescription = null,
-                                                modifier = Modifier.size(54.dp),
+                                                modifier = Modifier.size(62.dp),
                                             )
                                         }
                                     }
@@ -218,18 +218,13 @@ internal fun InviteScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                OutlinedButton(
-                                    onClick = { createFor(null) },
+                                ClayOutlineButton(
+                                    label = "Skip, I just need the code",
                                     enabled = !m.busy,
-                                    shape = CircleShape,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                                ) {
-                                    Text(
-                                        "Skip, I just need the code",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = colors.onSurface,
-                                    )
-                                }
+                                    modifier = Modifier.fillMaxWidth(),
+                                    height = 50.dp,
+                                    onClick = { createFor(null) },
+                                )
                                 Text(
                                     "One person per code · Valid for 7 days",
                                     style = MaterialTheme.typography.bodySmall,
@@ -278,7 +273,7 @@ internal fun InviteScreen(
                                     val displayCode = InviteCodes.formatDisplayCode(rawCode)
                                     val qrPayload = InviteCodes.qrPayload(rawCode)
                                     val qrBitmap = remember(qrPayload) {
-                                        InviteCodes.generateQrBitmap(qrPayload, sizePx = 640)?.asImageBitmap()
+                                        CustomQrCode.generateModernQrBitmap(qrPayload, sizePx = 880)?.asImageBitmap()
                                     }
 
                                     Column(
@@ -312,42 +307,63 @@ internal fun InviteScreen(
                                         )
                                     }
 
-                                    Surface(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(28.dp),
-                                        color = colors.surfaceContainerLow,
-                                        border = BorderStroke(1.dp, wfColors.glassBorder),
+                                    // Gen-Z soft Coral Pop aura share card with floating white QR medallion.
+                                    val auraBrush = androidx.compose.ui.graphics.Brush.linearGradient(
+                                        colors = if (isDark) {
+                                            listOf(Color(0xFF331524), Color(0xFF23111E), Color(0xFF1F1622))
+                                        } else {
+                                            listOf(Color(0xFFFFE5EA), Color(0xFFFFF0E4), Color(0xFFFFEEF2))
+                                        },
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(auraBrush, RoundedCornerShape(32.dp))
+                                            .padding(vertical = 24.dp, horizontal = 20.dp),
+                                        contentAlignment = Alignment.Center,
                                     ) {
                                         Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 26.dp, horizontal = 20.dp),
+                                            modifier = Modifier.fillMaxWidth(),
                                             horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                                            verticalArrangement = Arrangement.spacedBy(16.dp),
                                         ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.85f),
+                                            ) {
+                                                Text(
+                                                    "WITHFAM INVITE",
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        letterSpacing = 1.6.sp,
+                                                    ),
+                                                    color = if (isDark) Color(0xFFFFA8B2) else Color(0xFFC82849),
+                                                )
+                                            }
                                             if (qrBitmap != null) {
                                                 Surface(
-                                                    shape = RoundedCornerShape(24.dp),
+                                                    shape = RoundedCornerShape(30.dp),
                                                     color = Color.White,
-                                                    shadowElevation = 3.dp,
+                                                    shadowElevation = 10.dp,
                                                 ) {
                                                     Image(
                                                         bitmap = qrBitmap,
-                                                        contentDescription = "Invitation QR code",
-                                                        modifier = Modifier.size(216.dp).padding(12.dp),
+                                                        contentDescription = "WithFam invitation QR code",
+                                                        modifier = Modifier.size(236.dp),
                                                     )
                                                 }
                                             }
                                             Surface(
-                                                shape = RoundedCornerShape(18.dp),
-                                                color = colors.surface,
-                                                border = BorderStroke(1.dp, wfColors.glassBorder),
+                                                shape = CircleShape,
+                                                color = if (isDark) Color.White.copy(alpha = 0.12f) else Color.White,
+                                                shadowElevation = if (isDark) 0.dp else 2.dp,
                                             ) {
                                                 SelectionContainer {
                                                     Text(
                                                         displayCode,
-                                                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                                                        style = MaterialTheme.typography.headlineMedium.copy(
+                                                        modifier = Modifier.padding(horizontal = 26.dp, vertical = 10.dp),
+                                                        style = MaterialTheme.typography.headlineSmall.copy(
                                                             fontWeight = FontWeight.ExtraBold,
                                                             letterSpacing = 4.sp,
                                                         ),
@@ -356,7 +372,7 @@ internal fun InviteScreen(
                                                 }
                                             }
                                             Text(
-                                                "Single-use code · Valid for 7 days",
+                                                "Single-use · Valid for 7 days",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = colors.onSurfaceVariant,
                                             )
@@ -389,22 +405,26 @@ internal fun InviteScreen(
                                                 }
                                             },
                                         )
-                                        OutlinedButton(
+                                        ClayOutlineButton(
+                                            label = if (copied) "Copied!" else "Copy code",
+                                            modifier = Modifier.fillMaxWidth(),
+                                            height = 48.dp,
+                                            leadingIcon = { Icon(Iconsax.Outline.Copy, null, Modifier.size(18.dp), tint = colors.onSurface) },
                                             onClick = {
                                                 val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                                                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("WithFam invite", displayCode))
                                                 copied = true
                                             },
-                                            shape = CircleShape,
-                                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                m.revokeInvite(rawCode)
+                                                step = InviteStep.Who
+                                            },
+                                            enabled = !m.busy,
+                                            modifier = Modifier.align(Alignment.CenterHorizontally),
                                         ) {
-                                            Icon(Iconsax.Outline.Copy, null, Modifier.size(18.dp), tint = colors.onSurface)
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(
-                                                if (copied) "Copied!" else "Copy code",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = colors.onSurface,
-                                            )
+                                            Text("Cancel this code", color = colors.error)
                                         }
                                         TextButton(
                                             onClick = ::closeScreen,

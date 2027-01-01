@@ -34,7 +34,12 @@ private enum class HelpCategory(val label: String, val accent: Color) {
 }
 
 @Composable
-fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () -> Unit) {
+fun SafetyScreen(
+    m: FamilyModel,
+    onOpenSos: (Boolean) -> Unit,
+    onContacts: () -> Unit,
+    onStartFakeCall: (caller: String, delaySeconds: Int) -> Unit = { _, _ -> },
+) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val wfColors = WithFamTheme.colors
@@ -44,6 +49,164 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
 
     val myFix = LiveLocationService.lastFix ?: bestUserCoords(context)?.let { (lat, lon) ->
         Pin("self", lat, lon, 50.0, java.time.Instant.now())
+    }
+    var vehicleCard by remember { mutableStateOf(VehicleSafetyStore.load(context)) }
+    var showVehicleDialog by remember { mutableStateOf(false) }
+    var medicalCard by remember { mutableStateOf(MedicalIdStore.load(context)) }
+    var showMedicalDialog by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
+    var pinConfigured by remember { mutableStateOf(DuressPinStore.isConfigured(context)) }
+    var duressConfigured by remember { mutableStateOf(DuressPinStore.hasDuressPin(context)) }
+    var showGuestLabelDialog by remember { mutableStateOf(false) }
+    var pendingGuestMins by remember { mutableIntStateOf(60) }
+    var showFakeCallDialog by remember { mutableStateOf(false) }
+    var checkTimer by remember { mutableStateOf(SafetyCheckTimerStore.load(context)) }
+    var dailyState by remember { mutableStateOf(DailyCheckInStore.load(context)) }
+    var timerNowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(checkTimer?.endAtMs) {
+        if (checkTimer != null) {
+            while (checkTimer != null) {
+                timerNowMs = System.currentTimeMillis()
+                kotlinx.coroutines.delay(1000L)
+            }
+        }
+    }
+
+    // 0a. Status-only privacy pill (FR-07) when live pin uploads are paused.
+    if (m.statusOnlyMode) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = Coral.copy(alpha = if (WithFamTheme.isDark) 0.18f else 0.08f),
+            border = BorderStroke(1.dp, Coral.copy(alpha = 0.28f)),
+        ) {
+            Text(
+                words("Places only mode active — live pin uploads are paused."),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurface,
+            )
+        }
+    }
+
+    // 0b. Daily Parent Check-In ("Good morning · I'm OK", FR-51).
+    val checkedToday = dailyState.isCheckedInToday(timerNowMs)
+    val seniorLarge = dailyState.seniorMode
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = if (checkedToday) Color(0xFF16A34A).copy(alpha = if (WithFamTheme.isDark) 0.18f else 0.08f) else wfColors.cardSurface,
+        shadowElevation = if (checkedToday) 0.dp else 1.dp,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(if (seniorLarge) 22.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier
+                        .size(if (seniorLarge) 48.dp else 38.dp)
+                        .background(
+                            (if (checkedToday) Color(0xFF16A34A) else Color(0xFFD97706)).copy(alpha = 0.14f),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Iconsax.Outline.Sun1,
+                        null,
+                        Modifier.size(if (seniorLarge) 26.dp else 20.dp),
+                        tint = if (checkedToday) Color(0xFF16A34A) else Color(0xFFD97706),
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (checkedToday) words("Checked in today") else words("Daily check-in"),
+                        style = if (seniorLarge) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        if (checkedToday) "You tapped I’m OK at ${dailyState.formattedTime() ?: "today"}."
+                        else words("Let your circle know you’re doing well today."),
+                        style = if (seniorLarge) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            if (!checkedToday) {
+                ClayButton(
+                    label = words("Good morning · I’m OK"),
+                    modifier = Modifier.fillMaxWidth(),
+                    height = if (seniorLarge) 58.dp else 46.dp,
+                    onClick = {
+                        m.sendDailyOk {
+                            dailyState = DailyCheckInStore.load(context)
+                        }
+                    },
+                )
+            }
+            ClayOutlineButton(
+                label = "On my way home",
+                modifier = Modifier.fillMaxWidth(),
+                height = 42.dp,
+                onClick = { m.sendOnMyWayHome("Home") },
+            )
+        }
+    }
+
+    // 0. Active circle SOS / Ride Check alerts with Human Acknowledgement ("I'm checking on them", FR-41).
+    val nowMsAlert = System.currentTimeMillis()
+    val activeCircleAlerts = m.events.filter { ev ->
+        ev.type in setOf("SOS", "RIDE_CHECK") &&
+            ev.subject != m.currentUid &&
+            (nowMsAlert - ev.observedAt.toEpochMilli()) <= 6 * 3_600_000L
+    }.take(2)
+    activeCircleAlerts.forEach { ev ->
+        val acks = m.alertAcks[ev.eventId].orEmpty()
+        val ackSummary = formatAlertAckSummary(acks)
+        val iAcked = acks.any { it.uid == m.currentUid }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFFDC2626).copy(alpha = if (WithFamTheme.isDark) 0.24f else 0.10f),
+            border = BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.35f)),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (ev.type == "SOS") "${ev.subjectName} triggered SOS" else "${ev.subjectName} · Unconfirmed ride check",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFB91C1C),
+                )
+                if (ackSummary != null) {
+                    Text(ackSummary, style = MaterialTheme.typography.bodySmall, color = colors.onSurface, fontWeight = FontWeight.SemiBold)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!iAcked) {
+                        ClayButton(
+                            label = "I’m checking on them",
+                            fillWidth = false,
+                            height = 40.dp,
+                            horizontalPadding = 14.dp,
+                            containerColor = Color(0xFFB91F37),
+                            contentColor = Color.White,
+                            onClick = { m.ackAlert(ev.eventId, "CHECKING") },
+                        )
+                    }
+                    circle.find { it.id == ev.subject }?.phone?.let(::profilePhone)?.let { phone ->
+                        ClayOutlineButton(
+                            label = "Call",
+                            fillWidth = false,
+                            height = 40.dp,
+                            horizontalPadding = 14.dp,
+                            onClick = {
+                                runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))) }
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 
     // 1. Apple-style Circle SOS hero surface (no heavy borders, clean focus).
@@ -94,17 +257,17 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
                     Text(words("Practice"), color = colors.onSurface, fontWeight = FontWeight.SemiBold)
                 }
             }
-            Button(
+            ClayButton(
+                label = words("Open SOS"),
+                modifier = Modifier.fillMaxWidth(),
+                height = 52.dp,
+                containerColor = Color(0xFFB91F37),
+                containerTopColor = Color(0xFFD22843),
+                lipColorOverride = Color(0xFF831325),
+                contentColor = Color.White,
+                leadingIcon = { Icon(Iconsax.Outline.Danger, null, Modifier.size(20.dp), tint = Color.White) },
                 onClick = { onOpenSos(false) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                shape = CircleShape,
-                elevation = actionDepth(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91F37), contentColor = Color.White),
-            ) {
-                Icon(Iconsax.Outline.Danger, null, Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(words("Open SOS"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            }
+            )
         }
     }
 
@@ -151,6 +314,460 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
                 },
             )
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            QuickActionTile(
+                icon = Iconsax.Outline.Car,
+                tint = Color(0xFF4F46E5),
+                title = "Ride card",
+                subtitle = vehicleCard?.plate ?: "Save cab plate",
+                modifier = Modifier.weight(1f),
+                onClick = { showVehicleDialog = true },
+            )
+            QuickActionTile(
+                icon = Iconsax.Outline.Sms,
+                tint = Color(0xFF0284C7),
+                title = "Offline SMS",
+                subtitle = "No-data SOS",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    val who = m.name?.takeIf { it.isNotBlank() } ?: "I"
+                    val place = myFix?.let { m.matchPlace(it.lat, it.lon)?.label }
+                    val msg = buildOfflineSosSmsBody(who, myFix, place, vehicleCard, BatteryHealth.fromAndroid(context).percent)
+                    val nums = buildList {
+                        circle.mapNotNull { it.phone }.forEach(::add)
+                        saved.map { it.phone }.forEach(::add)
+                    }
+                    openOfflineSmsComposer(context, nums, msg)
+                },
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            QuickActionTile(
+                icon = Iconsax.Outline.CallIncoming,
+                tint = Color(0xFF16A34A),
+                title = "Fake call",
+                subtitle = "Step out safely",
+                modifier = Modifier.weight(1f),
+                onClick = { showFakeCallDialog = true },
+            )
+            QuickActionTile(
+                icon = Iconsax.Outline.Health,
+                tint = Color(0xFFE11D48),
+                title = "Medical ID",
+                subtitle = medicalCard.summary,
+                modifier = Modifier.weight(1f),
+                onClick = { showMedicalDialog = true },
+            )
+        }
+    }
+
+    // 2b. Safety Check-In Timer ("Walk With Me", FR-47).
+    val activeTimer = checkTimer
+    val timerExpired = activeTimer?.isExpired(timerNowMs) == true
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = if (timerExpired) Color(0xFFDC2626).copy(alpha = if (WithFamTheme.isDark) 0.25f else 0.10f) else wfColors.cardSurface,
+        border = if (timerExpired) BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.4f)) else null,
+        shadowElevation = if (timerExpired) 0.dp else 1.dp,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .background(
+                            (if (timerExpired) Color(0xFFDC2626) else Coral).copy(alpha = 0.13f),
+                            CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Iconsax.Outline.Timer1, null, Modifier.size(20.dp), tint = if (timerExpired) Color(0xFFDC2626) else Coral)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (timerExpired) "Check-in timer ended" else "Safety check-in timer",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (timerExpired) Color(0xFFB91C1C) else colors.onSurface,
+                    )
+                    Text(
+                        when {
+                            timerExpired -> "Confirm you’re safe or alert your circle right now."
+                            activeTimer != null -> "Check in before the timer hits 00:00."
+                            else -> "Set a timer for late walks or unfamiliar errands."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            if (activeTimer != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        if (timerExpired) "00:00" else formatCountdownMmSs(activeTimer.remainingMillis(timerNowMs)),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (timerExpired) Color(0xFFB91C1C) else Coral,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (timerExpired) {
+                        ClayButton(
+                            label = "Open SOS",
+                            fillWidth = false,
+                            height = 40.dp,
+                            containerColor = Color(0xFFB91F37),
+                            contentColor = Color.White,
+                            onClick = { onOpenSos(false) },
+                        )
+                    }
+                    ClayOutlineButton(
+                        label = "I’m safe",
+                        fillWidth = false,
+                        height = 40.dp,
+                        onClick = {
+                            SafetyCheckTimerStore.clear(context)
+                            checkTimer = null
+                        },
+                    )
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(15 to "15 min", 30 to "30 min", 60 to "60 min").forEach { (mins, label) ->
+                        ClayOutlineButton(
+                            label = label,
+                            height = 42.dp,
+                            modifier = Modifier.weight(1f),
+                            borderColor = Coral.copy(alpha = 0.45f),
+                            onClick = {
+                                checkTimer = SafetyCheckTimerStore.start(context, mins)
+                                timerNowMs = System.currentTimeMillis()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFakeCallDialog) {
+        var callerDraft by remember { mutableStateOf("Amma") }
+        AlertDialog(
+            onDismissRequest = { showFakeCallDialog = false },
+            title = { Text("Fake incoming call") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Triggers a realistic local-only call screen so you can calmly step away. Nothing is recorded or sent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Amma", "Dad", "Home").forEach { preset ->
+                            FilterChip(
+                                selected = callerDraft == preset,
+                                onClick = { callerDraft = preset },
+                                label = { Text(preset) },
+                            )
+                        }
+                    }
+                    FamField(
+                        value = callerDraft,
+                        onValueChange = { callerDraft = it.take(24) },
+                        label = { Text("Caller name") },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = callerDraft.trim().ifBlank { "Home" }
+                    showFakeCallDialog = false
+                    onStartFakeCall(name, 0)
+                }) { Text("Ring now", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val name = callerDraft.trim().ifBlank { "Home" }
+                    showFakeCallDialog = false
+                    onStartFakeCall(name, 10)
+                }) { Text("In 10 s") }
+            },
+        )
+    }
+
+    if (showMedicalDialog) {
+        var bloodDraft by remember { mutableStateOf(medicalCard.bloodGroup) }
+        var allergiesDraft by remember { mutableStateOf(medicalCard.allergies) }
+        var medsDraft by remember { mutableStateOf(medicalCard.medications) }
+        var hospDraft by remember { mutableStateOf(medicalCard.hospital) }
+        var noteDraft by remember { mutableStateOf(medicalCard.note) }
+        AlertDialog(
+            onDismissRequest = { showMedicalDialog = false },
+            title = { Text("Medical ID (on this phone)") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "Encrypted locally on this phone — never uploaded. Mirror it on your phone’s lock screen so first responders can see it while locked.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    FamField(bloodDraft, { bloodDraft = it.take(12) }, label = { Text("Blood group (e.g. O+)") })
+                    FamField(allergiesDraft, { allergiesDraft = it.take(120) }, label = { Text("Allergies") })
+                    FamField(medsDraft, { medsDraft = it.take(120) }, label = { Text("Key medications") })
+                    FamField(hospDraft, { hospDraft = it.take(100) }, label = { Text("Preferred hospital") })
+                    FamField(noteDraft, { noteDraft = it.take(160) }, label = { Text("Emergency note") })
+                    ClayOutlineButton(
+                        label = "Phone lock-screen Medical Info",
+                        height = 42.dp,
+                        onClick = { openPhoneMedicalInfoSettings(context) },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val updated = MedicalIdCard(bloodDraft, allergiesDraft, medsDraft, hospDraft, noteDraft)
+                    MedicalIdStore.save(context, updated)
+                    medicalCard = updated
+                    showMedicalDialog = false
+                }) { Text("Save", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMedicalDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // 2c. Guest trip link (FR-34) + Optional SOS Cancel/Duress PIN (FR-56).
+    val activeGuest = m.guestTripLink?.takeUnless { it.isExpired() }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = wfColors.cardSurface,
+        shadowElevation = 1.dp,
+    ) {
+        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    Modifier.size(38.dp).background(Color(0xFF0284C7).copy(alpha = 0.13f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Iconsax.Outline.Link, null, Modifier.size(20.dp), tint = Color(0xFF0284C7))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("Guest trip link", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (activeGuest != null) "${activeGuest.label} · Active until revoked or expired"
+                        else "Share a temporary link with non-WithFam contacts.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+            if (activeGuest != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ClayButton(
+                        label = "Share link",
+                        modifier = Modifier.weight(1f),
+                        height = 42.dp,
+                        onClick = {
+                            val who = m.name?.takeIf { it.isNotBlank() } ?: "Someone"
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, GuestTripLinkStore.buildShareMessage(who, activeGuest))
+                            }
+                            runCatching { context.startActivity(Intent.createChooser(share, "Share guest trip link")) }
+                        },
+                    )
+                    ClayOutlineButton(
+                        label = "Revoke",
+                        fillWidth = false,
+                        height = 42.dp,
+                        borderColor = colors.error.copy(alpha = 0.45f),
+                        contentColor = colors.error,
+                        onClick = { m.revokeGuestTripLink() },
+                    )
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(60 to "1 h", 180 to "3 h", 360 to "6 h").forEach { (mins, label) ->
+                        ClayOutlineButton(
+                            label = label,
+                            height = 42.dp,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                pendingGuestMins = mins
+                                showGuestLabelDialog = true
+                            },
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = wfColors.glassBorder)
+            Row(
+                Modifier.fillMaxWidth().clickable { showPinDialog = true }.padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    Modifier.size(36.dp).background(Coral.copy(alpha = 0.13f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Iconsax.Outline.Key, null, Modifier.size(18.dp), tint = Coral)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text("SOS cancel & duress PIN", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        when {
+                            pinConfigured && duressConfigured -> "Cancel PIN & silent duress PIN set"
+                            pinConfigured -> "4-digit cancel PIN set"
+                            else -> "Optional PIN protection when cancelling SOS"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showGuestLabelDialog) {
+        var labelDraft by remember { mutableStateOf("Cab ride") }
+        AlertDialog(
+            onDismissRequest = { showGuestLabelDialog = false },
+            title = { Text("Create guest trip link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "High-entropy read-only link expiring in ${pendingGuestMins / 60} h. Zero search indexing. Revoke anytime.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    FamField(labelDraft, { labelDraft = it.take(64) }, label = { Text("Trip label (e.g. Cab to airport)") })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val label = labelDraft.trim().ifBlank { "Live trip" }
+                    showGuestLabelDialog = false
+                    m.createGuestTripLink(label, pendingGuestMins)
+                }) { Text("Create link", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGuestLabelDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showPinDialog) {
+        var cancelPin by remember { mutableStateOf("") }
+        var duressPin by remember { mutableStateOf("") }
+        var pinErr by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showPinDialog = false },
+            title = { Text("SOS cancel & duress PIN") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Require a 4-digit PIN to cancel an SOS countdown. Entering the optional duress PIN closes SOS visually while quietly alerting your circle.\n\nLimit: cannot guarantee safety if someone watches closely or controls your phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    FamField(
+                        cancelPin,
+                        { cancelPin = it.filter(Char::isDigit).take(4); pinErr = null },
+                        label = { Text("4-digit Cancel PIN") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword,
+                        ),
+                    )
+                    FamField(
+                        duressPin,
+                        { duressPin = it.filter(Char::isDigit).take(4); pinErr = null },
+                        label = { Text("Optional 4-digit Duress PIN") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword,
+                        ),
+                    )
+                    pinErr?.let { Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (DuressPinStore.savePins(context, cancelPin, duressPin.ifBlank { null })) {
+                        pinConfigured = true
+                        duressConfigured = duressPin.length == 4
+                        showPinDialog = false
+                    } else {
+                        pinErr = "Use 4 digits. Duress PIN must differ from Cancel PIN."
+                    }
+                }) { Text("Save", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    if (pinConfigured) {
+                        DuressPinStore.clear(context)
+                        pinConfigured = false
+                        duressConfigured = false
+                    }
+                    showPinDialog = false
+                }) { Text(if (pinConfigured) "Clear PINs" else "Cancel") }
+            },
+        )
+    }
+    if (showVehicleDialog) {
+        var plateDraft by remember { mutableStateOf(vehicleCard?.plate.orEmpty()) }
+        var noteDraft by remember { mutableStateOf(vehicleCard?.note.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { showVehicleDialog = false },
+            title = { Text("Cab / Auto safety card") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Saved privately on this phone and attached automatically when you send an offline SMS SOS.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    FamField(
+                        value = plateDraft,
+                        onValueChange = { plateDraft = it.take(20) },
+                        label = { Text("Plate number (e.g. KA 01 AB 1234)") },
+                    )
+                    FamField(
+                        value = noteDraft,
+                        onValueChange = { noteDraft = it.take(80) },
+                        label = { Text("Driver or ride note (optional)") },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    VehicleSafetyStore.save(context, plateDraft, noteDraft)
+                    vehicleCard = VehicleSafetyStore.load(context)
+                    showVehicleDialog = false
+                }) { Text("Save", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                Row {
+                    if (vehicleCard != null) {
+                        TextButton(onClick = {
+                            VehicleSafetyStore.clear(context)
+                            vehicleCard = null
+                            showVehicleDialog = false
+                        }) { Text("Clear", color = colors.error) }
+                    }
+                    TextButton(onClick = { showVehicleDialog = false }) { Text("Cancel") }
+                }
+            },
+        )
     }
 
     // 3. Live nearby rescue & breakdown services via Mappls Nearby API (iOS inset-grouped list).
@@ -159,6 +776,7 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
     var servicePlaces by remember { mutableStateOf<List<MapplsNearbyItem>>(emptyList()) }
     var serviceEtas by remember { mutableStateOf<Map<String, MatrixEtaResult>>(emptyMap()) }
     var loadingServices by remember { mutableStateOf(false) }
+    var quotaExceeded by remember { mutableStateOf(false) }
 
     val bucketLat = myFix?.lat?.let { (it * 200).toInt() }
     val bucketLon = myFix?.lon?.let { (it * 200).toInt() }
@@ -166,37 +784,55 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
     LaunchedEffect(bucketLat, bucketLon, activeCategory) {
         val fix = myFix ?: return@LaunchedEffect
         loadingServices = true
+        quotaExceeded = false
         serviceEtas = emptyMap()
-        val results = withContext(Dispatchers.IO) {
-            when (activeCategory) {
+        val (results, hitQuota) = withContext(Dispatchers.IO) {
+            var limited = false
+            val collected = when (activeCategory) {
                 HelpCategory.TOW -> {
-                    val tow = mapplsNearby(fix.lat, fix.lon, "towing", "Towing", limit = 2)
-                    val garage = mapplsNearby(fix.lat, fix.lon, "car service", "Repair", limit = 3)
-                    val mechanic = if (tow.isEmpty() && garage.isEmpty()) {
-                        mapplsNearby(fix.lat, fix.lon, "garage", "Mechanic", limit = 3)
-                    } else {
-                        emptyList()
-                    }
-                    (tow + garage + mechanic)
+                    val towRes = mapplsNearbyWithStatus(fix.lat, fix.lon, "towing", "Towing", limit = 2)
+                    limited = limited || towRes.quotaExceeded
+                    val garageRes = if (!limited) {
+                        mapplsNearbyWithStatus(fix.lat, fix.lon, "car service", "Repair", limit = 3)
+                    } else NearbySearchResult(emptyList(), true)
+                    limited = limited || garageRes.quotaExceeded
+                    val mechanic = if (!limited && towRes.items.isEmpty() && garageRes.items.isEmpty()) {
+                        mapplsNearbyWithStatus(fix.lat, fix.lon, "garage", "Mechanic", limit = 3).also {
+                            limited = limited || it.quotaExceeded
+                        }.items
+                    } else emptyList()
+                    (towRes.items + garageRes.items + mechanic)
                 }
                 HelpCategory.FUEL -> {
-                    val fuel = mapplsNearby(fix.lat, fix.lon, "petrol pump", "Fuel", limit = 3)
-                    val tyre = mapplsNearby(fix.lat, fix.lon, "tyre", "Tyre shop", limit = 2)
-                    (fuel + tyre)
+                    val fuelRes = mapplsNearbyWithStatus(fix.lat, fix.lon, "petrol pump", "Fuel", limit = 3)
+                    limited = limited || fuelRes.quotaExceeded
+                    val tyreRes = if (!limited) {
+                        mapplsNearbyWithStatus(fix.lat, fix.lon, "tyre", "Tyre shop", limit = 2)
+                    } else NearbySearchResult(emptyList(), true)
+                    limited = limited || tyreRes.quotaExceeded
+                    (fuelRes.items + tyreRes.items)
                 }
                 HelpCategory.MEDICAL -> {
-                    val hosp = mapplsNearby(fix.lat, fix.lon, "hospital", "Hospital", limit = 3)
-                    val pharm = mapplsNearby(fix.lat, fix.lon, "pharmacy", "Pharmacy", limit = 2)
-                    (hosp + pharm)
+                    val hospRes = mapplsNearbyWithStatus(fix.lat, fix.lon, "hospital", "Hospital", limit = 3)
+                    limited = limited || hospRes.quotaExceeded
+                    val pharmRes = if (!limited) {
+                        mapplsNearbyWithStatus(fix.lat, fix.lon, "pharmacy", "Pharmacy", limit = 2)
+                    } else NearbySearchResult(emptyList(), true)
+                    limited = limited || pharmRes.quotaExceeded
+                    (hospRes.items + pharmRes.items)
                 }
                 HelpCategory.POLICE -> {
-                    mapplsNearby(fix.lat, fix.lon, "police station", "Police", limit = 4)
+                    val polRes = mapplsNearbyWithStatus(fix.lat, fix.lon, "police station", "Police", limit = 4)
+                    limited = polRes.quotaExceeded
+                    polRes.items
                 }
             }.distinctBy { it.name.lowercase(Locale.ROOT) }
                 .sortedBy { it.distanceMeters ?: Long.MAX_VALUE }
                 .take(5)
+            collected to limited
         }
         servicePlaces = results
+        quotaExceeded = hitQuota
         loadingServices = false
         // Fetch live traffic driving ETAs from each nearby place -> user so they know how far help is.
         if (results.isNotEmpty()) {
@@ -246,11 +882,30 @@ fun SafetyScreen(m: FamilyModel, onOpenSos: (Boolean) -> Unit, onContacts: () ->
                     }
                 }
                 servicePlaces.isEmpty() -> {
-                    Box(Modifier.fillMaxWidth().padding(22.dp), contentAlignment = Alignment.Center) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Text(
-                            "No nearby ${activeCategory.label.lowercase()} services found right now.",
+                            if (quotaExceeded) "In-app nearby search limit reached for today."
+                            else "No nearby ${activeCategory.label.lowercase()} services found right now.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
+                        )
+                        val mapsQuery = when (activeCategory) {
+                            HelpCategory.TOW -> "towing car repair near me"
+                            HelpCategory.FUEL -> "petrol pump tyre shop near me"
+                            HelpCategory.MEDICAL -> "hospital pharmacy near me"
+                            HelpCategory.POLICE -> "police station near me"
+                        }
+                        ClayOutlineButton(
+                            label = "Search in Google Maps",
+                            fillWidth = false,
+                            height = 40.dp,
+                            horizontalPadding = 16.dp,
+                            leadingIcon = { Icon(Iconsax.Outline.SearchNormal1, null, Modifier.size(16.dp), tint = colors.onSurface) },
+                            onClick = { openNearbyInGoogleMaps(context, myFix?.lat, myFix?.lon, mapsQuery) },
                         )
                     }
                 }

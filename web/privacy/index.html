@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WithFam — Privacy Policy</title>
+  <style>
+    :root { --coral:#FF596A; --ink:#150B14; --bg:#F7F7FA; --card:#FFFFFF; --muted:#5E525D; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); padding:24px 16px 48px; line-height:1.6; }
+    .card { background:var(--card); border-radius:24px; padding:28px; max-width:720px; margin:0 auto; box-shadow:0 8px 30px rgba(21,11,20,.05); }
+    h1 { margin:0 0 6px; font-size:28px; }
+    h2 { margin:24px 0 8px; font-size:18px; }
+    .meta { color:var(--muted); font-size:13px; margin-bottom:20px; }
+    ul { padding-left:20px; }
+    li { margin-bottom:6px; }
+    a { color:#B3263E; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>WithFam Privacy Policy</h1>
+    <div class="meta">Effective January 1, 2027 · Adult-only (18+), voluntary family safety app</div>
+
+    <p>WithFam helps consenting adults in a private family circle share location updates, saved-place arrivals, and SOS alerts. We do <strong>not</strong> sell personal data, show ads, or integrate data-broker SDKs.</p>
+
+    <h2>1. Data We Collect &amp; How It Is Used</h2>
+    <ul>
+      <li><strong>Account information:</strong> Email address, display name, and optional mobile number used strictly for circle membership and family calling.</li>
+      <li><strong>Location data (foreground &amp; background):</strong> Collected only after explicit in-app disclosure and permission, to show your pin to chosen circle members, trigger saved-place arrival/departure alerts, and support SOS. You can switch to <strong>Places only (no live pin)</strong> or enable <strong>~1 km Bubble mode</strong> at any time.</li>
+      <li><strong>Emergency contacts:</strong> Added using Android's system Contact Picker (no broad <code>READ_CONTACTS</code> permission). Trusted contacts are stored encrypted on your device.</li>
+      <li><strong>Medical ID (optional):</strong> Entered voluntarily on your device only. Double-sealed with Android Keystore <code>AES-256-GCM</code>, <strong>never uploaded</strong>, and never accessed by Health Connect or third parties.</li>
+      <li><strong>Push delivery token:</strong> Firebase Cloud Messaging (FCM) token used only to deliver circle arrival, battery, and SOS notifications. Our push relay does not log GPS coordinates, phone numbers, or emails.</li>
+    </ul>
+
+    <h2>2. Encryption &amp; Security</h2>
+    <ul>
+      <li>All network communication uses <strong>HTTPS/TLS</strong> (<code>usesCleartextTraffic="false"</code>).</li>
+      <li>Sensitive on-device data (Ride card, Medical ID, check-in timer, PIN hashes, nearby cache) is encrypted using <strong>AES-256-GCM</strong> via Android Keystore and excluded from Android cloud backup and device-to-device transfer.</li>
+      <li>Optional SOS Cancel &amp; Duress PINs are stored only as salted SHA-256 hashes.</li>
+    </ul>
+
+    <h2>3. Data Sharing &amp; Guest Links</h2>
+    <p>Location is shared <strong>only</strong> with circle members you explicitly join. Temporary guest trip links use unguessable 128-bit tokens, expire automatically (1–6 h), can be revoked instantly, and block search engine indexing.</p>
+
+    <h2>4. Retention &amp; Account Deletion</h2>
+    <p>Live location reads expire automatically after 15 minutes of inactivity. You can pause sharing, perform a <strong>Safety reset</strong>, or permanently delete your account and data inside the app at <strong>Settings → Personal details → Delete account &amp; data</strong>, or via our <a href="/delete-account/">web deletion page</a>.</p>
+
+    <h2>5. Honest Safety Limits</h2>
+    <p>WithFam depends on GPS, mobile data, battery, and Android OS background rules. It does <strong>not</strong> guarantee emergency dispatch or replace calling <strong>112</strong> directly.</p>
+  </main>
+</body>
+</html>

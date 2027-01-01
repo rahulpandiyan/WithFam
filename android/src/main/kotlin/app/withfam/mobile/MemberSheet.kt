@@ -318,6 +318,73 @@ fun MemberDetailOverlay(
         val avatarTopSpace = 34.dp * expandProgress
         val contentTopClearance = 10.dp + (28.dp * expandProgress)
 
+        // Ultra-clean floating 1-tap emoji quick-ping pills right above the bottom sheet.
+        val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+        val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+        var activePill by remember(person.id) { mutableStateOf<String?>(null) }
+        val quickPings = remember {
+            listOf(
+                "🛵 On my way",
+                "📍 Reached safely",
+                "📞 Call me now",
+                "❓ Are you safe?",
+                "⏰ Running late",
+                "🚦 Stuck in traffic",
+                "🙋 Wait for me",
+                "🚗 Pick me up?",
+                "⚠️ Low battery",
+                "👍 Everything OK?",
+            )
+        }
+        LaunchedEffect(activePill) {
+            if (activePill != null) {
+                kotlinx.coroutines.delay(900L)
+                activePill = null
+            }
+        }
+
+        if (!isSelf && expandProgress < 0.45f) {
+            val barAlpha = (1f - expandProgress * 2.2f).coerceIn(0f, 1f)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = (screenHeightDp * sheetFraction.value) + 12.dp)
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = barAlpha }
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                quickPings.forEach { label ->
+                    val highlighted = activePill == label
+                    val pillBg = if (highlighted) {
+                        if (WithFamTheme.isDark) Color(0xFF471C28) else Color(0xFFFFE5EA)
+                    } else {
+                        WithFamTheme.colors.cardSurface
+                    }
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            activePill = label
+                            m.sendCircleMessage(person.id, person.name, label)
+                        },
+                        shape = CircleShape,
+                        color = pillBg,
+                        border = BorderStroke(1.dp, if (highlighted) Coral else border),
+                        shadowElevation = 5.dp,
+                    ) {
+                        Text(
+                            text = label,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -628,8 +695,13 @@ fun MemberDetailOverlay(
                                             singleLine = false, maxLines = 3,
                                             label = { Text("Place name") },
                                         )
-                                        Button(
-                                            elevation = actionDepth(),
+                                        ClayButton(
+                                            label = if (savingPlace) "…" else "Save",
+                                            enabled = !savingPlace && placeName.isNotBlank() && m.family?.id != null,
+                                            height = 46.dp,
+                                            horizontalPadding = 16.dp,
+                                            fillWidth = false,
+                                            modifier = Modifier.widthIn(min = 78.dp),
                                             onClick = {
                                                 val trimmed = placeName.trim()
                                                 savingPlace = true
@@ -647,10 +719,7 @@ fun MemberDetailOverlay(
                                                     }
                                                 }
                                             },
-                                            enabled = !savingPlace && placeName.isNotBlank() && m.family?.id != null,
-                                            colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                                            border = BorderStroke(1.dp, Ink),
-                                        ) { Text(if (savingPlace) "…" else "Save") }
+                                        )
                                     }
                                 }
                             }
@@ -810,6 +879,51 @@ fun MemberDetailOverlay(
                             color = colors.onSurfaceVariant,
                             fontSize = 12.sp,
                         )
+
+                        // Honest OS guidance when a family member isn't picking up at Home (PRD FR-53).
+                        if (!isSelf && (matchedPlace != null || !fresh)) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.surfaceContainerLow,
+                                border = BorderStroke(1.dp, border),
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(
+                                            "Not answering · Phone on silent?",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.onSurface,
+                                        )
+                                        Text(
+                                            "Ring works if enabled in their Settings, or open Find My Device.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                    }
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        ClayButton(
+                                            label = "Ring phone",
+                                            height = 38.dp,
+                                            modifier = Modifier.weight(1f),
+                                            onClick = { m.ringMemberPhone(person.id, person.name) },
+                                        )
+                                        ClayOutlineButton(
+                                            label = "Find My Device",
+                                            height = 38.dp,
+                                            fillWidth = false,
+                                            onClick = { openFindMyDevice(context) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Pinned horizontal quick-action bar for other family members (Directions · Call · WhatsApp)

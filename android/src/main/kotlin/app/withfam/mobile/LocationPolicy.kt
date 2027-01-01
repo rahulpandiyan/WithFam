@@ -4,7 +4,8 @@ package app.withfam.mobile
 object LocationPolicy {
     fun animationMillis(gap: Long, metres: Float, age: Long): Int {
         if (gap !in 500..45000 || age !in -5000..30000 || metres < 2 || metres > gap * .075) return 0
-        return (gap * 9 / 10).coerceAtMost(9000).toInt()
+        // Follow regular updates nearly to the next sample, without extrapolating.
+        return (gap - 150).coerceAtMost(15000).toInt()
     }
 
     fun valid(age: Long, accuracy: Float, delta: Long?, distance: Float, previousAccuracy: Float): Boolean {
@@ -15,7 +16,7 @@ object LocationPolicy {
     fun interval(stillCount: Int, lowPower: Boolean, moving: Boolean = false): Long = when {
         stillCount >= 3 -> if (lowPower) 600000 else 300000
         lowPower -> 180000
-        moving -> 10000
+        moving -> 5000
         else -> 60000
     }
 
@@ -35,8 +36,8 @@ object LocationPolicy {
         low && pending -> 30000L
         low -> interval(still,true)
         confirming -> 10000L
+        motion == MotionState.MOVING_FAST -> 5000L
         approaching && still < 3 -> 15000L
-        motion == MotionState.MOVING_FAST -> 15000L
         pending -> 30000L
         motion == MotionState.WALKING -> 15000L
         else -> interval(still,false)

@@ -397,16 +397,15 @@ fun FullScreenFamilyMap(
                             addNumberProperty("sort", if (isSelected) 10 else 0)
                         })
                         val coneBearing: Double? = when {
+                            pin.subject != "self" -> null
                             bubbled -> null
-                            pin.subject == "self" -> deviceHeading?.toDouble() ?: pin.heading
-                            !stale -> pin.heading
-                            else -> null
+                            else -> deviceHeading?.toDouble() ?: pin.heading
                         }
                         coneBearing?.let { bearing ->
-                            val headingKey = if (pin.subject == "self") "wf_heading_self" else "wf_heading_family"
+                            val headingKey = "wf_heading_self_v2"
                             if (loadedIcons[headingKey] != true) {
                                 val color = android.graphics.Color.parseColor(
-                                    if (pin.subject == "self") (if (dark) "#8C527D" else "#46273F") else "#FF596A"
+                                    if (dark) "#D9688E" else "#B0305C"
                                 )
                                 style.addImage(headingKey, createHeadingConeBitmap(color, density))
                                 loadedIcons[headingKey] = true

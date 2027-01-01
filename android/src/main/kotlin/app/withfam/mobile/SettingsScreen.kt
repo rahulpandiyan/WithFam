@@ -26,7 +26,7 @@ import io.github.rabehx.iconsax.outline.*
 
 internal enum class PreferencePage(val title: String) {
     Home("Settings"), Account("Personal details"),
-    Rides("Crash detection"), Permissions("App permissions"), Contacts("Emergency contacts")
+    Rides("Crash detection"), Background("Background sharing"), Permissions("App permissions"), Contacts("Emergency contacts")
 }
 
 @Composable
@@ -78,8 +78,12 @@ internal fun SettingsScreen(
 ) {
     var page by rememberSaveable(initial) { mutableStateOf(initial) }
     var confirm by rememberSaveable { mutableStateOf(false) }
+    var confirmSafetyReset by rememberSaveable { mutableStateOf(false) }
+    var confirmDeleteAccount by rememberSaveable { mutableStateOf(false) }
     var accountParent by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    var seniorMode by remember { mutableStateOf(DailyCheckInStore.load(context).seniorMode) }
+    var remoteRingerOn by remember { mutableStateOf(RemoteRingerStore.isEnabled(context)) }
     val colors = MaterialTheme.colorScheme
     val family = m.family
     fun back() {
@@ -106,8 +110,14 @@ internal fun SettingsScreen(
             Column(Modifier.fillMaxWidth().weight(1f).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .verticalScroll(key(page) { rememberScrollState() }).navigationBarsPadding().padding(20.dp),
                 verticalArrangement=Arrangement.spacedBy(if(page==PreferencePage.Home) 0.dp else 14.dp)) {
-                m.error?.let { Text(it,color=colors.error) }
-                m.notice?.let { Text(it,color=colors.onSurfaceVariant) }
+                m.error?.let { AppleSnackbar(text = it, isError = true, onDismiss = m::clearError) }
+                m.notice?.let { msg ->
+                    LaunchedEffect(msg) {
+                        kotlinx.coroutines.delay(3200L)
+                        m.clearNotice()
+                    }
+                    AppleSnackbar(text = msg, isError = false, onDismiss = m::clearNotice)
+                }
                 when (page) {
                     PreferencePage.Home -> {
                         Row(Modifier.fillMaxWidth().clickable { page=PreferencePage.Account }.padding(bottom=0.dp,top=4.dp),
@@ -125,6 +135,91 @@ internal fun SettingsScreen(
                             PreferenceDivider()
                             PreferenceRow(Iconsax.Outline.Call, "Emergency contacts") { page = PreferencePage.Contacts }
                         }
+                        PreferenceGroup(words("Privacy & safety")) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(Iconsax.Outline.LocationSlash, null, Modifier.size(23.dp), tint = WithFamTheme.colors.placeAccent)
+                                Column(Modifier.weight(1f)) {
+                                    Text(words("Places only (no live pin)"), style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        words("Send saved-place arrivals only without live coordinates."),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = m.statusOnlyMode,
+                                    onCheckedChange = { m.updateStatusOnlyMode(it) },
+                                )
+                            }
+                            PreferenceDivider()
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(Iconsax.Outline.Sun1, null, Modifier.size(23.dp), tint = WithFamTheme.colors.placeAccent)
+                                Column(Modifier.weight(1f)) {
+                                    Text(words("Senior daily check-in"), style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        words("Show a larger daily I’m OK button on Safety."),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = seniorMode,
+                                    onCheckedChange = {
+                                        seniorMode = it
+                                        DailyCheckInStore.setSeniorMode(context, it)
+                                    },
+                                )
+                            }
+                            PreferenceDivider()
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(Iconsax.Outline.VolumeHigh, null, Modifier.size(23.dp), tint = WithFamTheme.colors.placeAccent)
+                                Column(Modifier.weight(1f)) {
+                                    Text("Allow circle to ring my phone", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Lets family find a misplaced phone (auto-stops in 30 s).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = remoteRingerOn,
+                                    onCheckedChange = {
+                                        remoteRingerOn = it
+                                        RemoteRingerStore.setEnabled(context, it)
+                                    },
+                                )
+                            }
+                            PreferenceDivider()
+                            PreferenceRow(
+                                Iconsax.Outline.ShieldCross,
+                                "Safety reset",
+                                "Stop sharing, revoke access, turn on Places only",
+                            ) { confirmSafetyReset = true }
+                            PreferenceDivider()
+                            PreferenceRow(
+                                Iconsax.Outline.DocumentText,
+                                "Privacy policy",
+                                "AES-256-GCM · No backups · Zero ads",
+                            ) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://withfam-ec54d.web.app/privacy/"))
+                                    )
+                                }
+                            }
+                        }
                         TravelPreferences()
                         PreferenceGroup(words("This phone")) {
                             PreferenceRow(Iconsax.Outline.Notification, "Notifications") {
@@ -132,6 +227,10 @@ internal fun SettingsScreen(
                                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
                                 if (intent.resolveActivity(context.packageManager) != null) context.startActivity(intent)
                                 else context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + context.packageName)))
+                            }
+                            PreferenceDivider()
+                            PreferenceRow(Iconsax.Outline.ShieldTick, "Background sharing", "Keep updates working when the screen is off") {
+                                page = PreferencePage.Background
                             }
                             PreferenceDivider()
                             PreferenceRow(Iconsax.Outline.Gps, "App permissions", "Location, activity and battery") {
@@ -160,12 +259,73 @@ internal fun SettingsScreen(
                         }
                         HorizontalDivider()
                         Text(words("Sign out"),style=MaterialTheme.typography.titleMedium)
-                        OutlinedButton({confirm=true},enabled=!m.busy,modifier=Modifier.fillMaxWidth()) {
-                            Icon(Iconsax.Outline.Logout,null,Modifier.size(20.dp),tint=colors.error)
-                            Spacer(Modifier.width(8.dp))
-                            Text(if(m.busy) "Signing out…" else "Sign out",color=colors.error)
+                        ClayOutlineButton(
+                            label = if (m.busy) "Signing out…" else "Sign out",
+                            enabled = !m.busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 48.dp,
+                            contentColor = colors.error,
+                            borderColor = colors.error.copy(alpha = 0.45f),
+                            lipColorOverride = colors.error.copy(alpha = 0.25f),
+                            leadingIcon = { Icon(Iconsax.Outline.Logout, null, Modifier.size(20.dp), tint = colors.error) },
+                            onClick = { confirm = true },
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        ClayOutlineButton(
+                            label = "Export my data (JSON)",
+                            enabled = !m.busy,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 46.dp,
+                            onClick = {
+                                val user = CheckInApi.auth.currentUser
+                                val med = MedicalIdStore.load(context)
+                                val veh = VehicleSafetyStore.load(context)
+                                val daily = DailyCheckInStore.load(context)
+                                val circles = MultiCircleStore.load(context)
+                                val json = org.json.JSONObject().apply {
+                                    put("exportedAt", java.time.Instant.now().toString())
+                                    put("appVersion", BuildConfig.VERSION_NAME)
+                                    put("name", m.name.orEmpty())
+                                    put("email", user?.email.orEmpty())
+                                    put("phone", family?.myPhone.orEmpty())
+                                    put("activeCircle", family?.name.orEmpty())
+                                    put("statusOnlyMode", m.statusOnlyMode)
+                                    put("autoBubbleZoneIds", org.json.JSONArray(m.autoBubbleZoneIds.toList()))
+                                    put("savedPlaces", org.json.JSONArray(m.places.map {
+                                        org.json.JSONObject().put("label", it.label).put("lat", it.lat).put("lon", it.lon)
+                                    }))
+                                    put("savedCircles", org.json.JSONArray(circles.map {
+                                        org.json.JSONObject().put("name", it.name).put("isAdmin", it.isAdmin)
+                                    }))
+                                    put("dailyCheckInSeniorMode", daily.seniorMode)
+                                    put("lastDailyCheckInDate", daily.lastDateIso.orEmpty())
+                                    if (veh != null) put("vehicleCard", org.json.JSONObject().put("plate", veh.plate).put("note", veh.note))
+                                    if (!med.isEmpty) put("medicalId", org.json.JSONObject()
+                                        .put("bloodGroup", med.bloodGroup)
+                                        .put("allergies", med.allergies)
+                                        .put("medications", med.medications)
+                                        .put("hospital", med.hospital)
+                                        .put("note", med.note))
+                                    put("note", "Sensitive secrets (PIN hashes, encryption keys, auth tokens) are intentionally excluded.")
+                                }.toString(2)
+                                val share = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "WithFam Data Export")
+                                    putExtra(Intent.EXTRA_TEXT, json)
+                                }
+                                runCatching { context.startActivity(Intent.createChooser(share, "Export my data")) }
+                            },
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(
+                            onClick = { confirmDeleteAccount = true },
+                            enabled = !m.busy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Delete account & data", color = colors.error)
                         }
                     }
+                    PreferencePage.Background -> BackgroundSharing { page = PreferencePage.Permissions }
                     PreferencePage.Permissions -> Unit
                     PreferencePage.Contacts -> EmergencyContacts(m.family?.people.orEmpty())
                     PreferencePage.Rides -> {
@@ -174,6 +334,52 @@ internal fun SettingsScreen(
                     }
                 }
             }
+        }
+        if (confirmDeleteAccount) {
+            AlertDialog(
+                onDismissRequest = { confirmDeleteAccount = false },
+                title = { Text("Delete account permanently?") },
+                text = {
+                    Text(
+                        "This stops all sharing, removes your profile & local encrypted data (Medical ID, Ride card, PINs, cache), and permanently deletes your sign-in account. This cannot be undone.\n\nIf you are the admin of a multi-member circle, transfer admin first in Manage circle.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            confirmDeleteAccount = false
+                            m.deleteAccount()
+                        },
+                        enabled = !m.busy,
+                    ) { Text("Delete permanently", color = colors.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDeleteAccount = false }) { Text("Cancel") }
+                },
+            )
+        }
+        if (confirmSafetyReset) {
+            AlertDialog(
+                onDismissRequest = { confirmSafetyReset = false },
+                title = { Text(words("Safety reset")) },
+                text = {
+                    Text(
+                        "Stops live sharing from this phone, revokes all outgoing location access, clears your Ride card & check-in timer, and turns on Places only.\n\nYour circle and saved places remain intact.",
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmSafetyReset = false
+                        m.safetyReset(alsoSignOut = true)
+                    }) { Text("Reset & sign out", color = colors.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        confirmSafetyReset = false
+                        m.safetyReset(alsoSignOut = false)
+                    }) { Text("Pause & revoke") }
+                },
+            )
         }
         if(confirm) {
             AlertDialog(
@@ -212,9 +418,20 @@ private fun CircleNumber(m: FamilyModel, current:String) {
         supportingText={Text("Include your country code. Your circle can call this number. Clear it to remove it.")},
         isError=value.isNotBlank() && valid==null)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        OutlinedButton({editing=false},Modifier.weight(1f),enabled=!m.busy) { Text(words("Cancel"),color=MaterialTheme.colorScheme.onSurface) }
-        Button({m.changeNumber(value)},Modifier.weight(1f),enabled=!m.busy && (valid ?: "")!=current && (valid!=null || value.isBlank()),
-            elevation=actionDepth()) { Text(if(value.isBlank()) "Remove" else "Save") }
+        ClayOutlineButton(
+            label = words("Cancel"),
+            enabled = !m.busy,
+            modifier = Modifier.weight(1f),
+            height = 46.dp,
+            onClick = { editing = false },
+        )
+        ClayButton(
+            label = if (value.isBlank()) "Remove" else "Save",
+            modifier = Modifier.weight(1f),
+            height = 46.dp,
+            enabled = !m.busy && (valid ?: "") != current && (valid != null || value.isBlank()),
+            onClick = { m.changeNumber(value) },
+        )
     }
 }
 
@@ -252,3 +469,67 @@ internal fun FamField(
 @Composable
 internal fun actionDepth() = ButtonDefaults.buttonElevation(defaultElevation=3.dp,pressedElevation=0.dp,
     focusedElevation=3.dp,hoveredElevation=4.dp,disabledElevation=0.dp)
+
+@Composable
+private fun BackgroundSharing(review: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var missing by remember { mutableStateOf(missingAccessSteps(context)) }
+    fun restricted() = android.os.Build.VERSION.SDK_INT >= 28 &&
+        context.getSystemService(android.app.ActivityManager::class.java).isBackgroundRestricted
+    var limited by remember { mutableStateOf(restricted()) }
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                missing = missingAccessSteps(context)
+                limited = restricted()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val brand = android.os.Build.BRAND.lowercase()
+    val vendor = android.os.Build.MANUFACTURER.lowercase()
+    val redmi = vendor == "xiaomi" || brand in setOf("xiaomi", "redmi", "poco")
+    val vivo = vendor == "vivo" || brand in setOf("vivo", "iqoo")
+    fun open(vararg intents: Intent) {
+        for (intent in intents.toList() + Intent(Settings.ACTION_SETTINGS)) {
+            if (runCatching { context.startActivity(intent) }.isSuccess) return
+        }
+        android.widget.Toast.makeText(context, "Open Settings on your phone", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    Text(if (LiveLocationService.active.isEmpty()) "Live sharing is off" else "Live sharing is on",
+        style = MaterialTheme.typography.titleLarge)
+    Text("WithFam needs location access even when your screen is off. Allow physical activity so it can notice when you start a drive.")
+    if (missing.isNotEmpty()) {
+        Text(missing.joinToString("\n") { step -> when (step) {
+            AccessStep.Location -> "Turn on precise location."
+            AccessStep.Background -> "Allow location all the time."
+            AccessStep.Motion -> "Allow physical activity for automatic drive detection."
+            AccessStep.Alerts -> "Allow notifications for family alerts."
+            AccessStep.Battery -> "Allow background battery use. This can use more power."
+        } })
+        Button(onClick = review) { Text("Review permissions") }
+    }
+    if (limited) Text("Android is restricting WithFam in the background.", color = MaterialTheme.colorScheme.error)
+    Text("On this phone", style = MaterialTheme.typography.titleMedium)
+    Text(when {
+        redmi -> "In Apps, open Permissions, then Background autostart. Allow WithFam. In WithFam app info, choose Battery saver and select No restrictions."
+        vivo -> "In iManager or Settings, find Autostart and allow WithFam. In Battery, open Background power consumption management and allow WithFam to run in the background."
+        else -> "In WithFam app info, open Battery and allow background use. If your phone has a Sleeping apps list, remove WithFam from it."
+    })
+    if (redmi || vivo) {
+        OutlinedButton(onClick = {
+            if (redmi) open(Intent().setClassName("com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"))
+            else open(Intent().setClassName("com.vivo.permissionmanager",
+                "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+                Intent().setClassName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"))
+        }) { Text("Find autostart settings") }
+    }
+    OutlinedButton(onClick = {
+        open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + context.packageName)))
+    }) { Text("Open WithFam app info") }
+    Text("If you force stop WithFam, open it again to resume sharing. Menu names vary by phone.",
+        style = MaterialTheme.typography.bodySmall)
+}

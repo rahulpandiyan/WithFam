@@ -232,8 +232,13 @@ fun JourneysScreen(
     )
     val myLiveLabel = currentTrip?.let { trip -> "${trip.mode} · ${trip.currentSpeedKmh} km/h" }
     val savedHabits = remember(context) { DrivingHabitStore.load(context) }
-    val myHabitEvents = remember(LiveLocationService.recentHabits, savedHabits) {
-        LiveLocationService.recentHabits.ifEmpty { savedHabits }
+    val passengerIds = remember(context, myLocalTrips.size) { PassengerTripStore.loadIds(context) }
+    val myHabitEvents = remember(LiveLocationService.recentHabits, savedHabits, myLocalTrips, passengerIds) {
+        excludePassengerHabitEvents(
+            LiveLocationService.recentHabits.ifEmpty { savedHabits },
+            myLocalTrips,
+            passengerIds,
+        )
     }
 
     val periodDays = remember(today, period) {
@@ -880,14 +885,12 @@ private fun HabitMeaningBottomSheet(
                     color = colors.onSurfaceVariant,
                 )
             }
-            Button(
+            ClayButton(
+                label = "Got it",
+                modifier = Modifier.fillMaxWidth(),
+                height = 50.dp,
                 onClick = onDismiss,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-            ) {
-                Text("Got it", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-            }
+            )
         }
     }
 }
@@ -952,10 +955,17 @@ internal fun MemberTripsScreen(
     val peak = distances.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
     val trips = (selected?.let { grouped[it] } ?: grouped.flatten()).sortedByDescending { it.timestampMillis }
     val savedHabits = remember(context) { DrivingHabitStore.load(context) }
-    val memberHabitCounts = remember(isSelf, LiveLocationService.recentHabits, savedHabits, trips, daysSet, zone) {
-        val tripOverspeed = trips.count { it.peakSpeedKmh >= 60 }
+    val passengerIds = remember(context, openTripId) { PassengerTripStore.loadIds(context) }
+    val memberHabitCounts = remember(isSelf, LiveLocationService.recentHabits, savedHabits, trips, daysSet, zone, passengerIds) {
+        val driverTrips = if (isSelf) trips.filterNot { it.localTrip?.id in passengerIds } else trips
+        val tripOverspeed = driverTrips.count { it.peakSpeedKmh >= 60 }
         if (isSelf) {
-            val raw = aggregateHabitCounts(LiveLocationService.recentHabits.ifEmpty { savedHabits }, daysSet, zone)
+            val filtered = excludePassengerHabitEvents(
+                LiveLocationService.recentHabits.ifEmpty { savedHabits },
+                allRecords.mapNotNull { it.localTrip },
+                passengerIds,
+            )
+            val raw = aggregateHabitCounts(filtered, daysSet, zone)
             if (raw.overspeeding >= tripOverspeed) raw else raw.copy(overspeeding = tripOverspeed)
         } else {
             HabitCounts(overspeeding = tripOverspeed)
@@ -1872,6 +1882,44 @@ internal fun TripDetailScreen(
                                     color = colors.onSurfaceVariant,
                                 )
                             }
+                        }
+                    }
+                }
+                if (local != null) {
+                    val ctx = LocalContext.current
+                    var isPassenger by remember(local.id) { mutableStateOf(local.id in PassengerTripStore.loadIds(ctx)) }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(22.dp),
+                        color = wfColors.cardSurface,
+                        border = BorderStroke(1.dp, wfColors.glassBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "I was a passenger",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.onSurface,
+                                )
+                                Text(
+                                    if (isPassenger) "Excluded from your driving habits and speed stats."
+                                    else "Turn on for bus, auto, metro, or passenger rides.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = isPassenger,
+                                onCheckedChange = { checked ->
+                                    isPassenger = checked
+                                    PassengerTripStore.setPassenger(ctx, local.id, checked)
+                                },
+                            )
                         }
                     }
                 }

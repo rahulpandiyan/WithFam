@@ -57,6 +57,23 @@ internal fun JourneyTools(m: FamilyModel, trips: List<AutoTrip>, now: Long) {
     val destination = m.places.find { it.id == chosen }
     val grace = rideGrace(mode,now)
     val clock = remember { DateTimeFormatter.ofPattern("h:mm a").withZone(ZoneId.systemDefault()) }
+    var offRouteCount by remember(active?.id) { mutableIntStateOf(0) }
+    var deviationDismissed by remember(active?.id) { mutableStateOf(false) }
+    val latestFix = LiveLocationService.lastFix
+    LaunchedEffect(active?.id, latestFix?.time) {
+        val target = active?.let { t -> m.places.find { it.id == t.placeId } } ?: return@LaunchedEffect
+        val fix = latestFix ?: return@LaunchedEffect
+        val originLat = trip?.startLat ?: fix.lat
+        val originLon = trip?.startLon ?: fix.lon
+        val result = RouteDeviationDetector.evaluate(
+            startLat = originLat, startLon = originLon,
+            destLat = target.lat, destLon = target.lon,
+            curLat = fix.lat, curLon = fix.lon,
+            accuracyMeters = fix.accuracy,
+            previousConsecutiveOffRoute = offRouteCount,
+        )
+        offRouteCount = result.nextConsecutiveCount
+    }
     LaunchedEffect(uid,attempt) {
         try { api.timerUpdates().collect { timer = it } }
         catch (e: CancellationException) { throw e }
@@ -103,13 +120,18 @@ internal fun JourneyTools(m: FamilyModel, trips: List<AutoTrip>, now: Long) {
                         clock.format(Instant.ofEpochMilli(now+(duration+grace)*60000L)) + " (+$grace min)",
                         style = MaterialTheme.typography.bodyMedium)
                     Text(words("Confirm manually if location is off"), style = MaterialTheme.typography.bodySmall)
-                    Button(enabled = !busy && destination != null && circle != null && m.family?.people?.isNotEmpty() == true,
+                    ClayButton(
+                        label = words("Start check"),
+                        enabled = !busy && destination != null && circle != null && m.family?.people?.isNotEmpty() == true,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 48.dp,
                         onClick = {
                             if (destination != null && circle != null) {
                                 val due = System.currentTimeMillis() + (duration + grace)*60000L
                                 submit { api.startTimer(circle,destination.id,due,uid) }
                             }
-                        }) { Text(words("Start check")) }
+                        },
+                    )
                 }
             }
         } else {
@@ -117,8 +139,36 @@ internal fun JourneyTools(m: FamilyModel, trips: List<AutoTrip>, now: Long) {
                 style = MaterialTheme.typography.titleMedium)
             Text(words(if (now >= active.due) "Arrival unconfirmed" else "Circle alert if unconfirmed") +
                 " " + clock.format(Instant.ofEpochMilli(active.due)))
+            if (offRouteCount >= RouteDeviationDetector.REQUIRED_CONSECUTIVE_FIXES && !deviationDismissed) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            words("You look off your usual path — everything OK?"),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        TextButton(onClick = { deviationDismissed = true; offRouteCount = 0 }) {
+                            Text("I’m OK")
+                        }
+                    }
+                }
+            }
             Row {
-                Button(enabled = !busy, onClick = { submit { api.closeTimer(active.id) } }) { Text(words("I arrived")) }
+                ClayButton(
+                    label = words("I arrived"),
+                    enabled = !busy,
+                    height = 46.dp,
+                    fillWidth = false,
+                    modifier = Modifier.widthIn(min = 120.dp),
+                    onClick = { submit { api.closeTimer(active.id) } },
+                )
                 TextButton(enabled = !busy, onClick = { submit { api.closeTimer(active.id) } }) { Text(words("Cancel")) }
             }
         }

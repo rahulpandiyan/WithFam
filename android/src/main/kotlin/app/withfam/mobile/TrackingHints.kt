@@ -6,14 +6,18 @@ import android.os.Build
 import android.os.SystemClock
 import com.google.android.gms.location.*
 
-/** Hints never start sharing, publish a point or confirm presence. */
+/** Hints may restore an existing grant but cannot create one or confirm presence. */
 class TrackingHintReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val service = LiveLocationService.running ?: return
+        val service = LiveLocationService.running
         when (intent.action) {
             MOTION -> {
                 val event = ActivityTransitionResult.extractResult(intent)?.transitionEvents?.lastOrNull() ?: return
                 if ((SystemClock.elapsedRealtimeNanos()-event.elapsedRealTimeNanos) !in 0L..120_000_000_000L) return
+                if (service == null) {
+                    if (event.activityType != DetectedActivity.STILL) resumeOngoingSharing(context)
+                    return
+                }
                 service.motionHint(when (event.activityType) {
                     DetectedActivity.STILL -> MotionState.STILL
                     DetectedActivity.WALKING -> MotionState.WALKING
@@ -28,7 +32,9 @@ class TrackingHintReceiver : BroadcastReceiver() {
             }
             BOUNDARY -> {
                 val event = GeofencingEvent.fromIntent(intent) ?: return
-                if (!event.hasError()) service.boundaryHint(event.triggeringGeofences.orEmpty().map { it.requestId })
+                if (event.hasError() || event.triggeringGeofences.isNullOrEmpty()) return
+                if (service == null) resumeOngoingSharing(context)
+                else service.boundaryHint(event.triggeringGeofences.orEmpty().map { it.requestId })
             }
         }
     }

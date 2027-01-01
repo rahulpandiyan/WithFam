@@ -63,3 +63,7 @@ internal fun providerSearch(
         return emptyList()
     }
 }
+
+internal fun initPlaceServices(context: Context) {
+    com.mappls.sdk.services.account.MapplsApiManager.getInstance().init(context.applicationContext)
+}

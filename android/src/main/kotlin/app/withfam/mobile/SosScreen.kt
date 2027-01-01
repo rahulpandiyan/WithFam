@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowInsetsControllerCompat
+import io.github.rabehx.iconsax.outline.Sms
 import app.withfam.mobile.ui.Coral
 import app.withfam.mobile.ui.Ink
 import app.withfam.mobile.ui.WithFamMotion
@@ -100,6 +101,8 @@ fun SosScreen(
     var armed by remember { mutableStateOf(false) }
     var shortTapHint by remember { mutableStateOf(false) }
     var secondsLeft by remember { mutableIntStateOf(SOS_COUNTDOWN_SECONDS) }
+    var showPinCancelDialog by remember { mutableStateOf(false) }
+    var pinCancelError by remember { mutableStateOf<String?>(null) }
     val trustedContacts = remember(context) { loadTrustedContacts(context) }
     val circlePeople = m.family?.people.orEmpty()
 
@@ -152,21 +155,14 @@ fun SosScreen(
     }
 
     fun buildSosMessage(): String {
-        val fix = LiveLocationService.lastFix
+        val fix = LiveLocationService.lastFix ?: bestUserCoords(context)?.let { (lat, lon) ->
+            Pin("self", lat, lon, 50.0, java.time.Instant.now())
+        }
         val placeLabel = fix?.let { m.matchPlace(it.lat, it.lon)?.label }
-        val mapsLink = fix?.let {
-            "https://maps.google.com/?q=${String.format(Locale.US, "%.6f,%.6f", it.lat, it.lon)}"
-        }
+        val vehicle = VehicleSafetyStore.load(context)
+        val batteryPct = BatteryHealth.fromAndroid(context).percent
         val who = m.name?.takeIf { it.isNotBlank() } ?: "I"
-        return buildString {
-            append("SOS from $who — I need help right now. Please call me immediately.")
-            if (!placeLabel.isNullOrBlank()) append(" Near: $placeLabel.")
-            if (mapsLink != null) {
-                val stamp = java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm z")
-                    .withZone(java.time.ZoneId.systemDefault()).format(fix.time)
-                append(" Last known location at $stamp: $mapsLink")
-            } else append(" Location unavailable.")
-        }
+        return buildOfflineSosSmsBody(who, fix, placeLabel, vehicle, batteryPct)
     }
 
     LaunchedEffect(stage) {
@@ -355,6 +351,23 @@ fun SosScreen(
                     },
                 )
 
+                ClayOutlineButton(
+                    label = "Offline SMS fallback",
+                    fillWidth = false,
+                    height = 42.dp,
+                    horizontalPadding = 16.dp,
+                    leadingIcon = { Icon(Iconsax.Outline.Sms, null, Modifier.size(17.dp), tint = onAlertBg) },
+                    contentColor = onAlertBg,
+                    borderColor = onAlertBg.copy(alpha = 0.25f),
+                    onClick = {
+                        val nums = buildList {
+                            circlePeople.mapNotNull { it.phone }.forEach(::add)
+                            trustedContacts.map { it.phone }.forEach(::add)
+                        }
+                        openOfflineSmsComposer(context, nums, buildSosMessage())
+                    },
+                )
+
                 Spacer(Modifier.weight(1.1f))
             }
 
@@ -381,9 +394,63 @@ fun SosScreen(
                     label = "Slide to cancel",
                     onCancelled = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        stage = SosStage.READY
+                        if (!practiceMode && DuressPinStore.isConfigured(context)) {
+                            pinCancelError = null
+                            showPinCancelDialog = true
+                        } else {
+                            stage = SosStage.READY
+                        }
                     },
                 )
+                if (showPinCancelDialog) {
+                    var pinDraft by remember { mutableStateOf("") }
+                    AlertDialog(
+                        onDismissRequest = { showPinCancelDialog = false },
+                        title = { Text("Enter 4-digit PIN") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FamField(
+                                    value = pinDraft,
+                                    onValueChange = { pinDraft = it.filter(Char::isDigit).take(4); pinCancelError = null },
+                                    label = { Text("Cancel PIN") },
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                                        keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword,
+                                    ),
+                                )
+                                pinCancelError?.let {
+                                    Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                when (DuressPinStore.verify(context, pinDraft)) {
+                                    PinVerifyResult.SAFE_CANCEL, PinVerifyResult.NONE -> {
+                                        showPinCancelDialog = false
+                                        stage = SosStage.READY
+                                    }
+                                    PinVerifyResult.DURESS_SILENT_SOS -> {
+                                        // Looks cancelled locally while quietly sending real Circle SOS.
+                                        showPinCancelDialog = false
+                                        val fix = LiveLocationService.lastFix
+                                        val placeLabel = fix?.let { m.matchPlace(it.lat, it.lon)?.label }.orEmpty()
+                                        LiveLocationService.running?.sosMode(true)
+                                        m.sendSosEvent(placeLabel) {}
+                                        stage = SosStage.READY
+                                        onClose()
+                                    }
+                                    PinVerifyResult.INVALID -> {
+                                        pinCancelError = "Incorrect PIN"
+                                    }
+                                }
+                            }) { Text("Confirm") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showPinCancelDialog = false }) { Text("Keep countdown") }
+                        },
+                    )
+                }
                 Spacer(Modifier.height(14.dp))
             }
 
@@ -425,36 +492,86 @@ fun SosScreen(
                     )
                     Spacer(Modifier.height(20.dp))
 
-                    Button(
+                    ClayButton(
+                        label = "Call 112",
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 58.dp,
+                        containerColor = Color(0xFFDC2626),
+                        containerTopColor = Color(0xFFEF4444),
+                        lipColorOverride = Color(0xFF991B1B),
+                        contentColor = Color.White,
+                        leadingIcon = { Icon(Iconsax.Outline.Call, "Call 112", Modifier.size(22.dp), tint = Color.White) },
                         onClick = {
                             runCatching { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:112"))) }
                         },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626), contentColor = Color.White),
-                    ) {
-                        Icon(Iconsax.Outline.Call, "Call 112", Modifier.size(22.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text("Call 112", style = MaterialTheme.typography.titleMedium)
-                    }
+                    )
 
-                    if (trustedContacts.isNotEmpty()) {
-                        Spacer(Modifier.height(12.dp))
-                        Button(
-                            onClick = {
-                                val nums = trustedContacts.joinToString(";") { it.phone }
-                                val sms = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$nums")).apply {
-                                    putExtra("sms_body", buildSosMessage())
+                    // FR-58: "Read this to 112" high-contrast last-mile landmark card with 5-language switcher.
+                    Spacer(Modifier.height(10.dp))
+                    var scriptLang by remember { mutableIntStateOf(0) }
+                    val langLabels = listOf("EN", "KN", "HI", "TA", "TE")
+                    val fixNow = LiveLocationService.lastFix
+                    val nearPlace = fixNow?.let { m.matchPlace(it.lat, it.lon)?.label }
+                    val vehPlate = VehicleSafetyStore.load(context)?.plate
+                    val locText = buildString {
+                        if (nearPlace != null) append("Near $nearPlace. ")
+                        if (fixNow != null) append(String.format(Locale.US, "%.5f, %.5f (±%dm). ", fixNow.lat, fixNow.lon, fixNow.accuracy.toInt()))
+                        if (!vehPlate.isNullOrBlank()) append("Vehicle: $vehPlate.")
+                    }.ifBlank { "Waiting for GPS lock…" }
+                    val headerScript = when (scriptLang) {
+                        1 -> "ನನಗೆ ಸಹಾಯ ಬೇಕು — ನನ್ನ ಸ್ಥಳ:"
+                        2 -> "मुझे मदद चाहिए — मेरा स्थान:"
+                        3 -> "எனக்கு உதவி வேண்டும் — இடம்:"
+                        4 -> "నాకు సహాయం కావాలి — స్థలం:"
+                        else -> "I need help — my location:"
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                        color = Color(0x26FFFFFF),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Read to 112", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    langLabels.forEachIndexed { idx, tag ->
+                                        val active = scriptLang == idx
+                                        Text(
+                                            tag,
+                                            color = if (active) Ink else Color.White.copy(alpha = 0.8f),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(if (active) Color.White else Color.Transparent)
+                                                .clickable { scriptLang = idx }
+                                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                        )
+                                    }
                                 }
-                                runCatching { context.startActivity(sms) }
-                            },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                        ) {
-                            Text("SMS trusted contacts", style = MaterialTheme.typography.labelLarge)
+                            }
+                            Text(headerScript, color = Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(locText, color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodySmall)
                         }
                     }
+
+                    Spacer(Modifier.height(12.dp))
+                    ClayButton(
+                        label = if (trustedContacts.isNotEmpty()) "SMS trusted contacts" else "Offline SMS fallback",
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 52.dp,
+                        onClick = {
+                            val nums = buildList {
+                                trustedContacts.map { it.phone }.forEach(::add)
+                                circlePeople.mapNotNull { it.phone }.forEach(::add)
+                            }
+                            openOfflineSmsComposer(context, nums, buildSosMessage())
+                        },
+                    )
 
                     if (circlePeople.isNotEmpty() || trustedContacts.isNotEmpty()) {
                         Spacer(Modifier.height(20.dp))
@@ -523,18 +640,20 @@ fun SosScreen(
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    Button(
+                    ClayButton(
+                        label = "I’m OK",
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 54.dp,
+                        containerColor = Color(0xFF16804A),
+                        containerTopColor = Color(0xFF1E9B5B),
+                        lipColorOverride = Color(0xFF0F5A34),
+                        contentColor = Color.White,
                         onClick = {
                             LiveLocationService.running?.sosMode(false)
                             stage = SosStage.READY
                             onClose()
                         },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16804A), contentColor = Color.White),
-                    ) {
-                        Text("I’m OK", style = MaterialTheme.typography.titleMedium)
-                    }
+                    )
                 }
             }
         }

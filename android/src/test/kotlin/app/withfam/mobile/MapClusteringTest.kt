@@ -17,7 +17,7 @@ class MapClusteringTest {
         assertEquals(2,groups.size)
         val rider = groups.flatten().single { it.subject == "rider" }
         assertEquals(12.999,rider.lat,1e-8)
-        assertEquals("Riding",rider.travelLabel(0))
+        assertEquals("Driving",rider.travelLabel(0))
         assertEquals(1,groupPinsAtSamePlace(listOf(home,target)).size)
     }
 

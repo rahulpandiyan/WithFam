@@ -20,9 +20,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 internal fun travelAnimationRes(travel: Travel?): Int? = when (travel) {
     Travel.WALK, Travel.RUN -> R.drawable.mode_3d_walk
     Travel.CYCLE -> R.drawable.mode_3d_cycle
-    Travel.MOTO, Travel.RIDE -> R.drawable.mode_3d_bike
+    Travel.MOTO -> R.drawable.mode_3d_bike
     Travel.AUTO -> R.drawable.mode_3d_auto
-    Travel.CAR -> R.drawable.mode_3d_car
+    Travel.CAR, Travel.RIDE -> R.drawable.mode_3d_car
     Travel.BUS, Travel.RAIL -> R.drawable.mode_3d_transit
     Travel.STILL, Travel.MOVING, null -> null
 }
@@ -39,9 +39,9 @@ internal fun travelAnimationResForBadge(badge: String?): Int? {
 internal fun travelAnimatedWebpRes(travel: Travel?): Int? = when (travel) {
     Travel.WALK, Travel.RUN -> R.drawable.anim_mode_walk
     Travel.CYCLE -> R.drawable.anim_mode_cycle
-    Travel.MOTO, Travel.RIDE -> R.drawable.anim_mode_bike
+    Travel.MOTO -> R.drawable.anim_mode_bike
     Travel.AUTO -> R.drawable.anim_mode_auto
-    Travel.CAR -> R.drawable.anim_mode_car
+    Travel.CAR, Travel.RIDE -> R.drawable.anim_mode_car
     Travel.BUS, Travel.RAIL -> R.drawable.anim_mode_transit
     Travel.STILL, Travel.MOVING, null -> null
 }

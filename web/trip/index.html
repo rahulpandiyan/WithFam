@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow,noarchive" />
+  <meta name="referrer" content="no-referrer" />
+  <title>WithFam — Shared Trip Link</title>
+  <style>
+    :root { --coral:#FF596A; --ink:#150B14; --bg:#F7F7FA; --card:#FFFFFF; --muted:#5E525D; --err:#B91C1C; --ok:#166534; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); display:flex; min-height:100vh; align-items:center; justify-content:center; padding:20px; }
+    .card { background:var(--card); border-radius:28px; padding:28px; max-width:440px; width:100%; box-shadow:0 10px 34px rgba(21,11,20,.07); }
+    .pill { display:inline-block; background:#FFE5EA; color:#B3263E; font-weight:800; font-size:11px; letter-spacing:1.4px; padding:6px 12px; border-radius:999px; }
+    h1 { margin:14px 0 6px; font-size:24px; letter-spacing:-0.4px; }
+    .sub { color:var(--muted); font-size:14px; line-height:1.5; margin:0 0 18px; }
+    .meta { background:var(--bg); border-radius:18px; padding:14px 16px; margin-bottom:16px; font-size:14px; line-height:1.5; }
+    .btn { display:block; width:100%; text-align:center; background:var(--coral); color:#150B14; font-weight:800; padding:14px 20px; border-radius:999px; text-decoration:none; font-size:15px; border:none; cursor:pointer; }
+    .err { color:var(--err); background:#FEF2F2; border-radius:18px; padding:16px; font-size:14px; line-height:1.5; }
+    .foot { margin-top:16px; font-size:12px; color:var(--muted); text-align:center; line-height:1.45; }
+  </style>
+</head>
+<body>
+  <main class="card" id="app">
+    <span class="pill">WITHFAM · GUEST TRIP LINK</span>
+    <h1 id="title">Loading shared trip…</h1>
+    <p class="sub" id="subtitle">Checking whether this temporary link is still active.</p>
+    <div id="content"></div>
+    <p class="foot">Zero ads · Zero cookies · Zero tracking · Revocable anytime by the sender. In an emergency in India, call <strong>112</strong> directly.</p>
+  </main>
+  <script>
+    (async () => {
+      const titleEl = document.getElementById('title');
+      const subEl = document.getElementById('subtitle');
+      const contentEl = document.getElementById('content');
+      const parts = location.pathname.split('/').filter(Boolean);
+      const token = (parts[0] === 'trip' && parts[1]) ? parts[1] : new URLSearchParams(location.search).get('t') || '';
+
+      function showError(msg) {
+        titleEl.textContent = 'Link unavailable';
+        subEl.textContent = '';
+        contentEl.innerHTML = '';
+        const div = document.createElement('div');
+        div.className = 'err';
+        div.textContent = msg;
+        contentEl.appendChild(div);
+      }
+
+      if (!token || !/^[A-Za-z0-9_-]{16,64}$/.test(token)) {
+        showError('This link is invalid. Ask the sender for a fresh WithFam trip link.');
+        return;
+      }
+
+      try {
+        const res = await fetch(`https://firestore.googleapis.com/v1/projects/withfam-ec54d/databases/(default)/documents/wfGuestLinks/${encodeURIComponent(token)}`, { cache: 'no-store' });
+        if (res.status === 403 || res.status === 404) {
+          showError('This trip link has expired or been revoked by the sender.');
+          return;
+        }
+        if (!res.ok) {
+          showError('Could not check this trip link right now. Please try again in a moment.');
+          return;
+        }
+        const doc = await res.json();
+        const f = doc.fields || {};
+        const revoked = f.revoked && f.revoked.booleanValue === true;
+        const expStr = f.expiresAt && f.expiresAt.timestampValue;
+        const expDate = expStr ? new Date(expStr) : null;
+        if (revoked || (expDate && expDate.getTime() <= Date.now())) {
+          showError('This trip link has expired or been revoked by the sender.');
+          return;
+        }
+        const label = (f.label && f.label.stringValue) || 'Live trip';
+        const owner = (f.ownerName && f.ownerName.stringValue) || 'Someone';
+        const lat = f.lat && (typeof f.lat.doubleValue === 'number' ? f.lat.doubleValue : Number(f.lat.integerValue));
+        const lon = f.lon && (typeof f.lon.doubleValue === 'number' ? f.lon.doubleValue : Number(f.lon.integerValue));
+
+        titleEl.textContent = label;
+        subEl.textContent = `Shared temporarily by ${owner}.`;
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        const expText = expDate ? expDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'soon';
+        meta.innerHTML = `<strong>Expires:</strong> ${expText}<br><strong>Status:</strong> Active snapshot (no history stored)`;
+        contentEl.appendChild(meta);
+
+        if (Number.isFinite(lat) && Number.isFinite(lon)) {
+          const btn = document.createElement('a');
+          btn.className = 'btn';
+          btn.href = `https://www.google.com/maps?q=${encodeURIComponent(lat + ',' + lon)}`;
+          btn.target = '_blank';
+          btn.rel = 'noopener noreferrer';
+          btn.textContent = 'Open location in Google Maps';
+          contentEl.appendChild(btn);
+        } else {
+          const note = document.createElement('p');
+          note.className = 'sub';
+          note.textContent = 'No GPS snapshot was attached when this link was created.';
+          contentEl.appendChild(note);
+        }
+      } catch (e) {
+        showError('Unable to load this link. Check your internet connection.');
+      }
+    })();
+  </script>
+</body>
+</html>

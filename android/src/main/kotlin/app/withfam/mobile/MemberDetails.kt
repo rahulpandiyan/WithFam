@@ -372,15 +372,13 @@ fun MemberRow(
     val address = if (bubbled) null else locality(pin)
     val fresh = age in 0..120
     val statusLine = when {
-        bubbled -> "Bubble · ~1 km · ${formatLastUpdated(age, verbose = false)}"
-        arrivedAt != null -> {
-            val since = formatSinceTime(arrivedAt)
-            if (fresh) since else formatLastUpdated(age, verbose = false)
-        }
+        bubbled -> formatLastSeenContext(age, pin.battery, pin.charging, bubbled = true)
+        !fresh -> formatLastSeenContext(age, pin.battery, pin.charging, bubbled = false, matchedPlaceLabel = matchedPlace?.label)
+        arrivedAt != null -> formatSinceTime(arrivedAt)
         else -> formatLastUpdated(age, verbose = false)
     }
     val detail = if (bubbled) "" else if (!fresh && pin.battery in 0..14 && pin.charging == false)
-        "Low battery. Updates may be paused." else pin.sheetMovement(age, matchedPlace).orEmpty()
+        "Battery reserve · Updates paused" else pin.sheetMovement(age, matchedPlace).orEmpty()
     val colors = MaterialTheme.colorScheme
     val rowBg = if (selected) colors.primaryContainer else WithFamTheme.colors.sheetSurface
     val isDark = WithFamTheme.isDark

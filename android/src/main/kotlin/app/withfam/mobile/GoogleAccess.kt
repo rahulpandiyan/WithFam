@@ -20,12 +20,14 @@ internal fun GoogleAccess(m: FamilyModel) {
     val scope = rememberCoroutineScope()
     var choosing by remember { mutableStateOf(false) }
     var consent by remember { mutableStateOf(false) }
-    OutlinedButton(shape=MaterialTheme.shapes.medium, onClick={consent=true}, enabled=!m.busy && !choosing,
-        modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
-        Image(painterResource(R.drawable.google_logo),null,Modifier.size(20.dp))
-        Spacer(Modifier.width(12.dp))
-        Text(if(choosing) "Opening Google…" else "Continue with Google",color=MaterialTheme.colorScheme.onSurface)
-    }
+    ClayOutlineButton(
+        label = if (choosing) "Opening Google…" else "Continue with Google",
+        enabled = !m.busy && !choosing,
+        modifier = Modifier.fillMaxWidth(),
+        height = 52.dp,
+        leadingIcon = { Image(painterResource(R.drawable.google_logo), null, Modifier.size(20.dp)) },
+        onClick = { consent = true },
+    )
     if (consent) AlertDialog(onDismissRequest={consent=false},
         title={Text("Continue with Google")},
         text={Text("We’ll use your Google name and email to sign in or create an account. By continuing, you confirm you’re 18 or older. Your location stays private until you share it.")},

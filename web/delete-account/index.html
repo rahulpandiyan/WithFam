@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WithFam — Delete Account &amp; Data</title>
+  <style>
+    :root { --coral:#FF596A; --ink:#150B14; --bg:#F7F7FA; --card:#FFFFFF; --muted:#5E525D; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); padding:24px 16px 48px; line-height:1.6; }
+    .card { background:var(--card); border-radius:24px; padding:28px; max-width:640px; margin:0 auto; box-shadow:0 8px 30px rgba(21,11,20,.05); }
+    h1 { margin:0 0 8px; font-size:26px; }
+    h2 { margin:22px 0 8px; font-size:17px; }
+    .step { background:var(--bg); border-radius:16px; padding:14px 18px; margin:12px 0; font-size:15px; }
+    ul { padding-left:20px; }
+    li { margin-bottom:6px; }
+    .muted { color:var(--muted); font-size:14px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Delete your WithFam account &amp; data</h1>
+    <p class="muted">You can permanently delete your WithFam account and associated data directly in the app or request deletion without reinstalling.</p>
+
+    <h2>Option 1: Instant in-app deletion (recommended)</h2>
+    <div class="step">
+      Open <strong>WithFam</strong> → <strong>Settings</strong> → <strong>Personal details</strong> → <strong>Delete account &amp; data</strong> → <strong>Delete permanently</strong>.
+    </div>
+
+    <h2>Option 2: Request deletion via email</h2>
+    <div class="step">
+      Send an email from your registered WithFam address to your circle support contact / project administrator listed on the Google Play Store page with the subject <strong>“Delete WithFam Account”</strong>. We process deletion requests within 7 days.
+    </div>
+
+    <h2>What is deleted</h2>
+    <ul>
+      <li>Your Firebase Authentication account (email &amp; login credentials).</li>
+      <li>All outgoing location sharing grants and FCM device notification tokens.</li>
+      <li>Your circle member record (if you are the sole admin, the circle is dissolved; multi-member admins should transfer admin first).</li>
+      <li>All local encrypted on-device data (Medical ID, Ride card, PIN hashes, check-in timer, cached nearby results).</li>
+    </ul>
+  </main>
+</body>
+</html>

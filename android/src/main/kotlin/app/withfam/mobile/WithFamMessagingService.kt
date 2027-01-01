@@ -318,15 +318,14 @@ object WithFamNotifications {
     }
 
     fun syncCurrentToken(context: Context) {
-        if (CheckInApi.auth.currentUser?.isEmailVerified != true) return
-        FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-            if (!token.isNullOrBlank()) {
-                val appCtx = context.applicationContext
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    runCatching { CheckInApi().registerDeviceToken(deviceId(appCtx), token) }
-                }
-            }
-        }
+        val owner = CheckInApi.auth.currentUser?.takeIf { it.isEmailVerified }?.uid ?: return
+        val work = androidx.work.OneTimeWorkRequestBuilder<RefreshPushToken>()
+            .setConstraints(androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build())
+            .setInputData(androidx.work.workDataOf("owner" to owner))
+            .build()
+        androidx.work.WorkManager.getInstance(context).enqueueUniqueWork(
+            "push-token-$owner", androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, work)
     }
 
     fun showEventNotification(
@@ -352,8 +351,8 @@ object WithFamNotifications {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         val channel = channelForType(type)
         val targetTab = when (type) {
-            "RIDE_CHECK", "RIDE_REPLY", "SOS" -> "safety"
-            "ARRIVED", "DEPARTED", "BATTERY_LOW", "BATTERY_CRITICAL" -> "map"
+            "RIDE_CHECK", "RIDE_REPLY", "SOS", "DAILY_OK" -> "safety"
+            "ARRIVED", "DEPARTED", "BATTERY_LOW", "BATTERY_CRITICAL", "CIRCLE_MSG" -> "map"
             else -> "journeys"
         }
         val launchIntent = Intent(context, MainActivity::class.java).apply {
@@ -404,6 +403,10 @@ object WithFamNotifications {
             "TRIP_END" -> "🏁 ${placeLabel.trim().ifBlank { "Trip complete" }}"
             "RIDE_CHECK" -> "⚠️ Possible impact (unconfirmed) — please call"
             "RIDE_REPLY" -> "✅ Responded to ride check"
+            "DAILY_OK" -> "☀️ Checked in: I’m OK"
+            "RING_PHONE" -> "🔔 Ringing your phone"
+            "ON_MY_WAY" -> "🏠 On the way to ${placeLabel.trim().ifBlank { "Home" }}"
+            "CIRCLE_MSG" -> placeLabel.trim().ifBlank { "Open WithFam for details" }
             "SOS" -> if (placeLabel.isNotBlank()) "🚨 Needs help near ${placeLabel.trim()}" else "🚨 Needs help right now"
             else -> "Open WithFam for details"
         }
@@ -413,11 +416,7 @@ object WithFamNotifications {
 class WithFamMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        if (CheckInApi.auth.currentUser?.isEmailVerified != true) return
-        val appCtx = applicationContext
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-            runCatching { CheckInApi().registerDeviceToken(WithFamNotifications.deviceId(appCtx), token) }
-        }
+        WithFamNotifications.syncCurrentToken(applicationContext)
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
@@ -428,7 +427,23 @@ class WithFamMessagingService : FirebaseMessagingService() {
         val subjectUid = data["subject"].orEmpty()
         val subjectName = data["subjectName"].orEmpty().ifBlank { "Family member" }
         val placeLabel = data["placeLabel"].orEmpty().ifBlank { if (type in setOf("ARRIVED", "DEPARTED")) "saved place" else "" }
-        val observedAt = data["observedAt"]?.toLongOrNull()?.let { java.time.Instant.ofEpochMilli(it) }
+        val observedAtMs = data["observedAt"]?.toLongOrNull() ?: 0L
+        val observedAt = observedAtMs.takeIf { it > 0L }?.let { java.time.Instant.ofEpochMilli(it) }
+        // FR-62: Honest opt-in Remote Ringer — silently ignored unless owner turned it on.
+        if (type == "RING_PHONE") {
+            val myUid = CheckInApi.auth.currentUser?.uid
+            val targetUid = data["placeLabel"].orEmpty().ifBlank { data["placeId"].orEmpty() }
+            if (RemoteRingerStore.shouldTriggerRing(
+                    enabled = RemoteRingerStore.isEnabled(applicationContext),
+                    targetUid = targetUid,
+                    myUid = myUid,
+                    observedAtMs = observedAtMs,
+                )
+            ) {
+                RemoteRinger.startRinging(applicationContext, subjectName)
+            }
+            return
+        }
         val title = data["title"]?.takeIf { it.isNotBlank() }
             ?: message.notification?.title?.takeIf { it.isNotBlank() }
             ?: WithFamNotifications.formatTitle(type, subjectName, placeLabel)
@@ -451,5 +466,19 @@ class WithFamMessagingService : FirebaseMessagingService() {
             } else null
         }.getOrNull() else null
         WithFamNotifications.showEventNotification(applicationContext, eventId, type, title, body, subjectUid, person)
+    }
+}
+
+class RefreshPushToken(context: Context, params: androidx.work.WorkerParameters) :
+    androidx.work.Worker(context, params) {
+    override fun doWork(): Result {
+        val owner = inputData.getString("owner") ?: return Result.failure()
+        if (CheckInApi.auth.currentUser?.uid != owner) return Result.success()
+        return try {
+            CheckInApi().syncDeviceToken(owner, WithFamNotifications.deviceId(applicationContext))
+            Result.success()
+        } catch (_: Exception) {
+            if (runAttemptCount < 5) Result.retry() else Result.failure()
+        }
     }
 }

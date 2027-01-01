@@ -32,6 +32,9 @@ private const val REV_GEO_TTL_MS = 10 * 60_000L
 private const val NEARBY_TTL_MS = 5 * 60_000L
 private const val MATRIX_TTL_MS = 2 * 60_000L
 private const val POI_ROUTE_TTL_MS = 5 * 60_000L
+private const val NEARBY_QUOTA_COOLDOWN_MS = 15 * 60_000L
+@Volatile private var nearbyQuotaBlockedUntilMs = 0L
+@Volatile private var matrixQuotaBlockedUntilMs = 0L
 
 /** Mappls Autosuggest API for fast Indian address, landmark, and apartment autocomplete. */
 internal suspend fun mapplsAutosuggest(
@@ -144,6 +147,95 @@ internal suspend fun mapplsReverseGeocode(lat: Double, lon: Double): MapplsRevGe
     }
 }
 
+/** Mappls Nearby API with disk cache + free OpenStreetMap Overpass fallback (PRD FR-42). */
+internal suspend fun mapplsNearbyWithStatus(
+    lat: Double,
+    lon: Double,
+    keyword: String,
+    categoryLabel: String = keyword,
+    limit: Int = 5,
+): NearbySearchResult = withContext(Dispatchers.IO) {
+    val key = String.format(Locale.US, "%.3f,%.3f:%s", lat, lon, keyword.lowercase(Locale.ROOT))
+    val nowMs = System.currentTimeMillis()
+    synchronized(nearbyCache) {
+        nearbyCache[key]?.takeIf { nowMs - it.atMs < NEARBY_TTL_MS }?.let {
+            return@withContext NearbySearchResult(it.value, quotaExceeded = false)
+        }
+    }
+    NearbyDiskCache.read(lat, lon, keyword, nowMs)?.let { cached ->
+        synchronized(nearbyCache) {
+            if (nearbyCache.size >= 48) nearbyCache.clear()
+            nearbyCache[key] = CacheEntry(nowMs, cached)
+        }
+        return@withContext NearbySearchResult(cached.take(limit), quotaExceeded = false)
+    }
+    var mapplsQuota = nowMs < nearbyQuotaBlockedUntilMs
+    if (!mapplsQuota) {
+        try {
+            val req = MapplsNearby.builder()
+                .setLocation(lat, lon)
+                .keyword(keyword)
+                .build()
+            val resp = MapplsNearbyManager.newInstance(req).executeCall()
+            val body = resp.response
+            if (body != null && resp.responseCode in 200..299) {
+                val items = body.suggestedLocations.orEmpty().take(limit).mapNotNull { loc ->
+                    val name = loc.placeName?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val rLat = loc.latitude ?: return@mapNotNull null
+                    val rLon = loc.longitude ?: return@mapNotNull null
+                    val rawPhone = loc.mobileNo?.takeIf { it.isNotBlank() } ?: loc.landlineNo?.takeIf { it.isNotBlank() }
+                    val cleanPhone = rawPhone
+                        ?.split(',', ';', '/')
+                        ?.firstOrNull { it.any(Char::isDigit) }
+                        ?.replace(Regex("[^0-9+]"), "")
+                        ?.takeIf { it.length >= 7 }
+                    MapplsNearbyItem(
+                        name = name,
+                        address = loc.placeAddress.orEmpty(),
+                        lat = rLat,
+                        lon = rLon,
+                        distanceMeters = loc.distance,
+                        mapplsPin = loc.mapplsPin?.takeIf { it.isNotBlank() },
+                        categoryLabel = categoryLabel,
+                        phone = cleanPhone,
+                        hours = loc.hourOfOperation?.takeIf { it.isNotBlank() },
+                    )
+                }
+                if (items.isNotEmpty()) {
+                    Log.i(TAG, "Nearby('$keyword') -> ${items.size} results (${items.count { it.phone != null }} with phone)")
+                    synchronized(nearbyCache) {
+                        if (nearbyCache.size >= 48) nearbyCache.clear()
+                        nearbyCache[key] = CacheEntry(nowMs, items)
+                    }
+                    NearbyDiskCache.write(lat, lon, keyword, items, nowMs)
+                    return@withContext NearbySearchResult(items, quotaExceeded = false)
+                }
+            } else {
+                mapplsQuota = resp.responseCode == 403 || resp.responseCode == 429 ||
+                    resp.errorMessage.orEmpty().contains("limit", ignoreCase = true)
+                if (mapplsQuota) nearbyQuotaBlockedUntilMs = nowMs + NEARBY_QUOTA_COOLDOWN_MS
+                Log.w(TAG, "Nearby('$keyword') HTTP ${resp.responseCode}: ${resp.errorMessage} — trying Overpass")
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Nearby('$keyword') failed: ${e.message} — trying Overpass")
+        }
+    }
+
+    // Free, no-key OpenStreetMap Overpass fallback so nearby services stay live even on quota exhaustion.
+    val fallback = OverpassNearbyService.search(lat, lon, keyword, categoryLabel, limit)
+    if (fallback != null) {
+        if (fallback.isNotEmpty()) {
+            synchronized(nearbyCache) {
+                if (nearbyCache.size >= 48) nearbyCache.clear()
+                nearbyCache[key] = CacheEntry(nowMs, fallback)
+            }
+            NearbyDiskCache.write(lat, lon, keyword, fallback, nowMs)
+        }
+        return@withContext NearbySearchResult(fallback, quotaExceeded = false)
+    }
+    NearbySearchResult(emptyList(), quotaExceeded = mapplsQuota)
+}
+
 /** Mappls Nearby API for real nearby hospitals, police stations, cafes, gyms, and petrol bunks. */
 internal suspend fun mapplsNearby(
     lat: Double,
@@ -151,56 +243,7 @@ internal suspend fun mapplsNearby(
     keyword: String,
     categoryLabel: String = keyword,
     limit: Int = 5,
-): List<MapplsNearbyItem> = withContext(Dispatchers.IO) {
-    val key = String.format(Locale.US, "%.3f,%.3f:%s", lat, lon, keyword.lowercase(Locale.ROOT))
-    val nowMs = System.currentTimeMillis()
-    synchronized(nearbyCache) {
-        nearbyCache[key]?.takeIf { nowMs - it.atMs < NEARBY_TTL_MS }?.let { return@withContext it.value }
-    }
-    try {
-        val req = MapplsNearby.builder()
-            .setLocation(lat, lon)
-            .keyword(keyword)
-            .build()
-        val resp = MapplsNearbyManager.newInstance(req).executeCall()
-        val body = resp.response
-        if (body == null || resp.responseCode !in 200..299) {
-            Log.w(TAG, "Nearby('$keyword') HTTP ${resp.responseCode}: ${resp.errorMessage}")
-            return@withContext emptyList()
-        }
-        val items = body.suggestedLocations.orEmpty().take(limit).mapNotNull { loc ->
-            val name = loc.placeName?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val rLat = loc.latitude ?: return@mapNotNull null
-            val rLon = loc.longitude ?: return@mapNotNull null
-            val rawPhone = loc.mobileNo?.takeIf { it.isNotBlank() } ?: loc.landlineNo?.takeIf { it.isNotBlank() }
-            val cleanPhone = rawPhone
-                ?.split(',', ';', '/')
-                ?.firstOrNull { it.any(Char::isDigit) }
-                ?.replace(Regex("[^0-9+]"), "")
-                ?.takeIf { it.length >= 7 }
-            MapplsNearbyItem(
-                name = name,
-                address = loc.placeAddress.orEmpty(),
-                lat = rLat,
-                lon = rLon,
-                distanceMeters = loc.distance,
-                mapplsPin = loc.mapplsPin?.takeIf { it.isNotBlank() },
-                categoryLabel = categoryLabel,
-                phone = cleanPhone,
-                hours = loc.hourOfOperation?.takeIf { it.isNotBlank() },
-            )
-        }
-        Log.i(TAG, "Nearby('$keyword') -> ${items.size} results (${items.count { it.phone != null }} with phone)")
-        synchronized(nearbyCache) {
-            if (nearbyCache.size >= 48) nearbyCache.clear()
-            nearbyCache[key] = CacheEntry(nowMs, items)
-        }
-        items
-    } catch (e: Throwable) {
-        Log.w(TAG, "Nearby('$keyword') failed: ${e.message}")
-        emptyList()
-    }
-}
+): List<MapplsNearbyItem> = mapplsNearbyWithStatus(lat, lon, keyword, categoryLabel, limit).items
 
 /**
  * Mappls Distance Matrix ETA API Traffic — fetches live traffic driving times & distances
@@ -212,10 +255,11 @@ internal suspend fun mapplsDistanceMatrixEta(
     destLon: Double,
 ): Map<String, MatrixEtaResult> = withContext(Dispatchers.IO) {
     if (origins.isEmpty()) return@withContext emptyMap()
+    val nowMs = System.currentTimeMillis()
+    if (nowMs < matrixQuotaBlockedUntilMs) return@withContext emptyMap()
     val sig = origins.joinToString(";") { (id, pt) ->
         "$id@${String.format(Locale.US, "%.3f,%.3f", pt.first, pt.second)}"
     } + "->${String.format(Locale.US, "%.4f,%.4f", destLat, destLon)}"
-    val nowMs = System.currentTimeMillis()
     synchronized(matrixCache) {
         matrixCache[sig]?.takeIf { nowMs - it.atMs < MATRIX_TTL_MS }?.let { return@withContext it.value }
     }
@@ -234,6 +278,11 @@ internal suspend fun mapplsDistanceMatrixEta(
         val resp = MapplsDistanceMatrixManager.newInstance(req).executeCall()
         val results = resp.response?.results()
         if (results == null || resp.responseCode !in 200..299) {
+            if (resp.responseCode == 403 || resp.responseCode == 429 ||
+                resp.errorMessage.orEmpty().contains("limit", ignoreCase = true)
+            ) {
+                matrixQuotaBlockedUntilMs = nowMs + NEARBY_QUOTA_COOLDOWN_MS
+            }
             Log.w(TAG, "DistanceMatrix ETA HTTP ${resp.responseCode}: ${resp.errorMessage}")
             return@withContext emptyMap()
         }

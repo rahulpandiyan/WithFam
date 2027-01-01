@@ -169,14 +169,14 @@ internal fun RideCheckScreen(
                                     color = colors.onErrorContainer,
                                     textAlign = TextAlign.Center,
                                 )
-                                Button(
+                                ClayButton(
+                                    label = "I’m okay · Cancel alert",
+                                    modifier = Modifier.fillMaxWidth(),
+                                    height = 52.dp,
+                                    containerColor = colors.error,
+                                    contentColor = Color.White,
                                     onClick = { ride?.dismiss() },
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = Color.White),
-                                ) {
-                                    Text("I’m okay · Cancel alert", style = MaterialTheme.typography.labelLarge)
-                                }
+                                )
                             }
 
                             state.active -> {

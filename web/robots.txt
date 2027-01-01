@@ -1,0 +1,4 @@
+User-agent: *
+Disallow: /trip/
+Allow: /privacy/
+Allow: /delete-account/

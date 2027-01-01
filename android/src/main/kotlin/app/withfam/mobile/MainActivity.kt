@@ -106,6 +106,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         themeMode = ThemePrefs.load(this)
+        if (BuildConfig.MAP_PROVIDER == "hybrid") initPlaceServices(this)
+        NearbyDiskCache.init(applicationContext)
         WithFamNotifications.ensureChannels(this)
         pendingDeepLink = parseDeepLink(intent)
         setContent {
@@ -185,6 +187,7 @@ private fun WithFamApp(
     var rideCheckOpen by rememberSaveable(m.name) { mutableStateOf(false) }
     var selectedTripMemberId by rememberSaveable(m.name) { mutableStateOf<String?>(null) }
     var sosPracticeMode by remember(m.name) { mutableStateOf<Boolean?>(null) }
+    var fakeCallConfig by remember(m.name) { mutableStateOf<Pair<String, Int>?>(null) }
     var focusedMemberId by remember(m.name) { mutableStateOf<String?>(null) }
     val rideState=RideGuard.ui
     if (rideState.deadline>0 && tab!=AppTab.SAFETY && m.name!=null) {
@@ -201,11 +204,16 @@ private fun WithFamApp(
         if (m.name == null) return@LaunchedEffect
         settings = null
         placesRoute = null
-        tab = when (link.tab) {
-            "safety" -> AppTab.SAFETY
-            "journeys" -> AppTab.JOURNEYS
-            "family" -> AppTab.FAMILY
-            else -> AppTab.MAP
+        if (link.tab == "sos") {
+            tab = AppTab.SAFETY
+            sosPracticeMode = false
+        } else {
+            tab = when (link.tab) {
+                "safety" -> AppTab.SAFETY
+                "journeys" -> AppTab.JOURNEYS
+                "family" -> AppTab.FAMILY
+                else -> AppTab.MAP
+            }
         }
         if (link.title.isNotBlank()) {
             m.showBanner(
@@ -238,6 +246,14 @@ private fun WithFamApp(
     }
 
     LaunchedEffect(rideState.deadline) { if (rideState.deadline > 0L) { settings = null; placesRoute = null; inviteOpen = false; manageCircleOpen = false; rideCheckOpen = false; selectedTripMemberId = null; sosPracticeMode = null } }
+    fakeCallConfig?.let { (caller, delaySec) ->
+        FakeCallScreen(
+            callerName = caller,
+            delaySeconds = delaySec,
+            onClose = { fakeCallConfig = null },
+        )
+        return
+    }
     sosPracticeMode?.let { practice ->
         SosScreen(
             m = m,
@@ -332,10 +348,10 @@ private fun WithFamApp(
                     "Driving",
                     if (m.family?.people.orEmpty().isNotEmpty()) "Family trips & crash detection"
                     else "Trips & crash detection",
-                    R.drawable.mode_3d_car,
+                    R.drawable.header_3d_driving,
                     openSettings,
                 )
-                AppTab.SAFETY -> PageIntro("Safety", "SOS and roadside rescue", R.drawable.ic3d_shield, openSettings)
+                AppTab.SAFETY -> PageIntro("Safety", "SOS and roadside rescue", R.drawable.header_3d_safety, openSettings)
                 AppTab.FAMILY -> PageIntro(m.family?.name ?: "Family",
                     (m.family?.people.orEmpty().size + 1).toString() + " in your circle",
                     R.drawable.place_3d_home, openSettings)
@@ -366,10 +382,14 @@ private fun WithFamApp(
                     }
                 }
                 m.error?.let { err ->
-                    DismissibleBanner(err, colors.error, onDismiss = m::clearError)
+                    AppleSnackbar(text = err, isError = true, onDismiss = m::clearError)
                 }
                 m.notice?.let { msg ->
-                    DismissibleBanner(msg, colors.onSurface, onDismiss = m::clearNotice)
+                    LaunchedEffect(msg) {
+                        kotlinx.coroutines.delay(3200L)
+                        m.clearNotice()
+                    }
+                    AppleSnackbar(text = msg, isError = false, onDismiss = m::clearNotice)
                 }
                 when (tab) {
                     AppTab.JOURNEYS -> JourneysScreen(
@@ -379,7 +399,12 @@ private fun WithFamApp(
                         onOpenRideCheck = { rideCheckOpen = true },
                         onOpenMemberTrips = { selectedTripMemberId = it },
                     )
-                    AppTab.SAFETY -> SafetyScreen(m, onOpenSos = { sosPracticeMode = it }, onContacts = { settings = PreferencePage.Contacts })
+                    AppTab.SAFETY -> SafetyScreen(
+                        m = m,
+                        onOpenSos = { sosPracticeMode = it },
+                        onContacts = { settings = PreferencePage.Contacts },
+                        onStartFakeCall = { caller, delay -> fakeCallConfig = caller to delay },
+                    )
                     AppTab.FAMILY -> FamilyScreen(
                         m = m,
                         onInvite = { inviteOpen = true },
@@ -401,23 +426,126 @@ private fun WithFamApp(
     }
 }
 
+/**
+ * Modern Apple Dynamic Island / iOS-style floating capsule snackbar.
+ * High-contrast dark ink pill with crisp status badge, smooth shadow, and clean dismiss/action.
+ */
 @Composable
-private fun DismissibleBanner(text: String, textColor: Color, onDismiss: () -> Unit) {
-    Surface(
+internal fun AppleSnackbar(
+    text: String,
+    isError: Boolean = false,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null,
+) {
+    val isDark = WithFamTheme.isDark
+    val capsuleBg = when {
+        isError -> Color(0xFF3A1018)
+        isDark -> Color(0xFF2B2029)
+        else -> Color(0xFF150B14)
+    }
+    val badgeBg = if (isError) Color(0xFFFF453A) else Color(0xFF34C759)
+    val borderCol = Color.White.copy(alpha = if (isDark) 0.14f else 0.08f)
+
+    Box(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, textColor.copy(alpha = 0.25f)),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Surface(
+            modifier = Modifier
+                .widthIn(min = 180.dp, max = 420.dp)
+                .shadow(14.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f)),
+            shape = RoundedCornerShape(26.dp),
+            color = capsuleBg,
+            border = BorderStroke(0.75.dp, borderCol),
+            onClick = { onDismiss?.invoke() },
         ) {
-            Text(text, Modifier.weight(1f), color = textColor, fontSize = 13.sp)
-            TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                Text("Dismiss", fontSize = 12.sp, color = textColor.copy(alpha = 0.75f))
+            Row(
+                modifier = Modifier.padding(start = 10.dp, end = if (actionLabel != null || onDismiss != null) 8.dp else 16.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier.size(22.dp).background(badgeBg, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(Modifier.size(12.dp)) {
+                        if (isError) {
+                            drawLine(
+                                color = Color.White,
+                                start = Offset(size.width / 2f, size.height * 0.12f),
+                                end = Offset(size.width / 2f, size.height * 0.62f),
+                                strokeWidth = 2.dp.toPx(),
+                                cap = StrokeCap.Round,
+                            )
+                            drawCircle(
+                                color = Color.White,
+                                radius = 1.2.dp.toPx(),
+                                center = Offset(size.width / 2f, size.height * 0.86f),
+                            )
+                        } else {
+                            val check = Path().apply {
+                                moveTo(size.width * 0.14f, size.height * 0.54f)
+                                lineTo(size.width * 0.40f, size.height * 0.80f)
+                                lineTo(size.width * 0.88f, size.height * 0.22f)
+                            }
+                            drawPath(
+                                path = check,
+                                color = Color.White,
+                                style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = text,
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (actionLabel != null && onAction != null) {
+                    Surface(
+                        onClick = onAction,
+                        shape = CircleShape,
+                        color = Color.White.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            actionLabel,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                } else if (onDismiss != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .background(Color.White.copy(alpha = 0.12f), CircleShape)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Canvas(Modifier.size(9.dp)) {
+                            val sw = 1.8.dp.toPx()
+                            drawLine(Color.White.copy(alpha = 0.9f), Offset(0f, 0f), Offset(size.width, size.height), sw, StrokeCap.Round)
+                            drawLine(Color.White.copy(alpha = 0.9f), Offset(size.width, 0f), Offset(0f, size.height), sw, StrokeCap.Round)
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun DismissibleBanner(text: String, textColor: Color, onDismiss: () -> Unit) {
+    AppleSnackbar(text = text, isError = textColor == MaterialTheme.colorScheme.error, onDismiss = onDismiss)
 }
 
 /**
@@ -438,8 +566,10 @@ private fun CoralPopBottomBar(selected: AppTab, onSelect: (AppTab) -> Unit) {
 
     val glassFill = WithFamTheme.colors.glassSurface
     val rimColor = WithFamTheme.colors.glassBorder
-    val restingLensFill = colors.primaryContainer
-    val restingActiveTint = WithFamTheme.colors.placeAccent
+    // Apple HIG iOS 26 tab bar: subtle neutral glass lens pill + primary brand Coral icon & label.
+    val isDark = WithFamTheme.isDark
+    val restingLensFill = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF150B14).copy(alpha = 0.07f)
+    val restingActiveTint = Coral
     val inactiveTint = colors.onSurfaceVariant
 
     // Continuous tab position in [0f, tabs.size - 1] driven by drag OR spring animation on tap.
@@ -805,10 +935,21 @@ private fun FullScreenMapScreen(
                 SettingsButton(onSettings,floating=true)
             }
             m.stop?.let {
-                FloatingBanner("Sharing stopped here. Checking that access was removed…", colors.error, glass, pillBorder, actionLabel = "Retry", onAction = m::refresh)
+                AppleSnackbar(
+                    text = "Sharing stopped here. Checking access…",
+                    isError = true,
+                    actionLabel = "Retry",
+                    onAction = m::refresh,
+                )
             }
-            m.error?.let { FloatingBanner(it, colors.error, glass, pillBorder, actionLabel = "×", onAction = m::clearError) }
-            m.notice?.let { FloatingBanner(it, colors.onSurface, glass, pillBorder, actionLabel = "×", onAction = m::clearNotice) }
+            m.error?.let { AppleSnackbar(text = it, isError = true, onDismiss = m::clearError) }
+            m.notice?.let { msg ->
+                LaunchedEffect(msg) {
+                    kotlinx.coroutines.delay(3200L)
+                    m.clearNotice()
+                }
+                AppleSnackbar(text = msg, isError = false, onDismiss = m::clearNotice)
+            }
         }
 
         // Floating live speed pill (only visible while someone is moving >= 5 km/h after noise filtering).
@@ -1074,15 +1215,13 @@ private fun FullScreenMapScreen(
                             }
 
                             Spacer(Modifier.height(10.dp))
-                            OutlinedButton(
+                            ClayOutlineButton(
+                                label = "Invite family",
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 48.dp,
+                                leadingIcon = { Icon(Iconsax.Outline.UserAdd, null, Modifier.size(20.dp), tint = colors.onSurface) },
                                 onClick = { onSelectTab(AppTab.FAMILY) },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                shape = CircleShape,
-                            ) {
-                                Icon(Iconsax.Outline.UserAdd, null, Modifier.size(20.dp), tint = colors.onSurface)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Invite family", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
-                            }
+                            )
                         }
                         Spacer(Modifier.height(14.dp))
                     }
@@ -1112,25 +1251,13 @@ private fun FloatingBanner(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = bg,
-        border = BorderStroke(1.dp, border),
-        shadowElevation = 4.dp,
-    ) {
-        Row(
-            Modifier.padding(start = 14.dp, end = if (actionLabel != null) 6.dp else 14.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(text, Modifier.weight(1f), color = textColor, fontSize = 13.sp)
-            if (actionLabel != null && onAction != null) {
-                TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Text(actionLabel, color = textColor, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                }
-            }
-        }
-    }
+    AppleSnackbar(
+        text = text,
+        isError = textColor == MaterialTheme.colorScheme.error,
+        actionLabel = actionLabel?.takeIf { it != "×" },
+        onAction = if (actionLabel != "×") onAction else null,
+        onDismiss = if (actionLabel == "×") onAction else null,
+    )
 }
 
 @Composable
@@ -1144,107 +1271,168 @@ internal fun Primary(label: String, enabled: Boolean, click: () -> Unit) {
 }
 
 /**
- * Modern tactile 3D claymorphism primary button (Apple HIG clarity + soft clay depth).
- * Features a subtle bottom thickness lip, top studio specular rim, glossy coral gradient,
- * and physical press-down spring feedback.
+ * Clean, modern fully-curved primary pill button (flat Apple-HIG clarity, no 3D lip).
  */
 @Composable
 internal fun ClayButton(
     label: String,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    height: androidx.compose.ui.unit.Dp = 54.dp,
+    containerColor: Color = Coral,
+    containerTopColor: Color? = null,
+    lipColorOverride: Color? = null,
+    contentColor: Color = Ink,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 18.dp,
+    fillWidth: Boolean = true,
+    leadingIcon: (@Composable () -> Unit)? = null,
     trailingIcon: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val dark = WithFamTheme.isDark
     val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val pressOffset by androidx.compose.animation.core.animateDpAsState(
-        targetValue = if (pressed && enabled) 1.5.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessHigh),
-        label = "clayPressY",
-    )
     val scale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.99f else 1f,
-        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessHigh),
-        label = "clayScale",
+        targetValue = if (pressed && enabled) 0.98f else 1f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessHigh),
+        label = "pillScale",
     )
 
-    val lipColor = when {
-        !enabled -> if (dark) Color(0xFF2B2232) else Color(0xFFD9D1D7)
-        else -> Color(0xFFD93B50)
-    }
-    val bodyBrush = if (enabled) {
-        androidx.compose.ui.graphics.Brush.verticalGradient(
-            if (pressed) listOf(Color(0xFFFA5062), Color(0xFFEE4458))
-            else listOf(Color(0xFFFF6877), Color(0xFFFF596A), Color(0xFFFF596A))
+    val fill = when {
+        !enabled -> if (dark) Color(0xFF2D2534) else Color(0xFFE7E2E7)
+        pressed -> Color(
+            red = (containerColor.red * 0.90f).coerceIn(0f, 1f),
+            green = (containerColor.green * 0.90f).coerceIn(0f, 1f),
+            blue = (containerColor.blue * 0.90f).coerceIn(0f, 1f),
+            alpha = 1f,
         )
-    } else {
-        androidx.compose.ui.graphics.Brush.verticalGradient(
-            if (dark) listOf(Color(0xFF3A2F42), Color(0xFF33293A))
-            else listOf(Color(0xFFE9E2E7), Color(0xFFDFD7DD))
-        )
+        else -> containerColor
     }
     val textColor = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-        else -> Ink
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        else -> contentColor
     }
-    val heightDp = 54.dp
+    val fontSizeSp = if (height <= 46.dp) 14.sp else 16.sp
 
     Box(
         modifier = modifier
-            .height(heightDp + 1.8.dp)
+            .then(if (fillWidth) Modifier else Modifier.width(IntrinsicSize.Max))
+            .height(height)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .shadow(
-                elevation = if (enabled && !pressed) 3.dp else 0.dp,
-                shape = MaterialTheme.shapes.medium,
-                ambientColor = if (enabled) Color(0x38FF596A) else Color.Transparent,
-                spotColor = if (enabled) Color(0x45FF596A) else Color.Transparent,
-            )
-            .background(lipColor, MaterialTheme.shapes.medium)
+            .background(fill, CircleShape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,
-            ),
+            )
+            .padding(horizontal = horizontalPadding),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(heightDp)
-                .offset(y = pressOffset)
-                .background(bodyBrush, MaterialTheme.shapes.medium)
-                .border(
-                    width = 0.75.dp,
-                    brush = androidx.compose.ui.graphics.Brush.verticalGradient(
-                        if (enabled) listOf(Color(0x4DFFFFFF), Color(0x10B91C1C))
-                        else listOf(Color(0x33FFFFFF), Color.Transparent)
-                    ),
-                    shape = MaterialTheme.shapes.medium,
-                ),
-            contentAlignment = Alignment.Center,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    label,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        letterSpacing = 0.1.sp,
-                    ),
-                    color = textColor,
-                    maxLines = 1,
-                )
+            CompositionLocalProvider(LocalContentColor provides textColor) {
+                leadingIcon?.invoke()
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = fontSizeSp,
+                    letterSpacing = 0.1.sp,
+                ),
+                color = textColor,
+                maxLines = 1,
+            )
+            CompositionLocalProvider(LocalContentColor provides textColor) {
                 trailingIcon?.invoke()
             }
+        }
+    }
+}
+
+/**
+ * Clean, modern fully-curved secondary outline pill button (flat crisp border, no 3D lip).
+ */
+@Composable
+internal fun ClayOutlineButton(
+    label: String,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    height: androidx.compose.ui.unit.Dp = 48.dp,
+    fillWidth: Boolean = true,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 18.dp,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    borderColor: Color? = null,
+    lipColorOverride: Color? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val dark = WithFamTheme.isDark
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.98f else 1f,
+        animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessHigh),
+        label = "pillOutScale",
+    )
+
+    val rimColor = when {
+        !enabled -> if (dark) Color(0xFF352B3B) else Color(0xFFE5E0E5)
+        borderColor != null -> borderColor
+        else -> if (dark) Color(0xFF47394D) else Color(0xFFDAD4DC)
+    }
+    val fill = when {
+        !enabled -> if (dark) Color(0xFF1F1924) else Color(0xFFF3EFF2)
+        pressed -> if (dark) Color(0xFF2B2231) else Color(0xFFEFECF0)
+        else -> WithFamTheme.colors.cardSurface
+    }
+    val textTint = if (enabled) contentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    val fontSizeSp = if (height <= 44.dp) 13.5.sp else 14.5.sp
+
+    Box(
+        modifier = modifier
+            .then(if (fillWidth) Modifier else Modifier.width(IntrinsicSize.Max))
+            .height(height)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .background(fill, CircleShape)
+            .border(1.dp, rimColor, CircleShape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = horizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            CompositionLocalProvider(LocalContentColor provides textTint) {
+                leadingIcon?.invoke()
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = fontSizeSp,
+                    letterSpacing = 0.05.sp,
+                ),
+                color = textTint,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -1276,12 +1464,8 @@ internal fun FamilyScreen(
                 fontSize = 13.sp,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = m::refresh, enabled = !m.busy) {
-                    Text("Retry", color = MaterialTheme.colorScheme.onSurface)
-                }
-                OutlinedButton(onClick = m::signOut, enabled = !m.busy) {
-                    Text("Sign out", color = MaterialTheme.colorScheme.onSurface)
-                }
+                ClayOutlineButton(label = "Retry", enabled = !m.busy, height = 44.dp, fillWidth = false, onClick = m::refresh)
+                ClayOutlineButton(label = "Sign out", enabled = !m.busy, height = 44.dp, fillWidth = false, onClick = m::signOut)
             }
         }
         return
@@ -1332,20 +1516,20 @@ internal fun FamilyScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            OutlinedButton(
-                onClick = onManageCircle,
+            ClayOutlineButton(
+                label = "Manage circle",
                 enabled = !m.busy,
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Text("Manage circle", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelLarge)
-            }
+                height = 42.dp,
+                horizontalPadding = 14.dp,
+                fillWidth = false,
+                onClick = onManageCircle,
+            )
         }
     }
 
     ModernCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Image(painterResource(R.drawable.wf_invite), null, Modifier.size(48.dp))
+            Image(painterResource(R.drawable.header_3d_invite), null, Modifier.size(52.dp))
             Column(Modifier.weight(1f)) {
                 Text("Invite family", style = MaterialTheme.typography.titleMedium)
                 Text("One person per code · Valid for 7 days", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

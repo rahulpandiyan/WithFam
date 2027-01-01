@@ -124,36 +124,16 @@ fun EmergencyContacts(circle:List<Person>) {
         }
     }
 
-    val requestContactsPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            permissionNotice = null
-            runCatching {
-                contactPicker.launch(
-                    Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
-                )
-            }.onFailure {
-                permissionNotice = "Contacts app unavailable. Add the number manually."
-            }
-        } else {
-            permissionNotice = "Contacts permission declined. You can still add numbers manually below."
-        }
-    }
-
+    // Google Play Contacts Policy compliant: system Contact Picker grants temporary
+    // per-contact URI access with zero broad READ_CONTACTS permission required.
     fun pickFromContacts() {
-        val granted = context.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            permissionNotice = null
-            runCatching {
-                contactPicker.launch(
-                    Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
-                )
-            }.onFailure {
-                permissionNotice = "Contacts app unavailable. Add the number manually."
-            }
-        } else {
-            requestContactsPermission.launch(Manifest.permission.READ_CONTACTS)
+        permissionNotice = null
+        runCatching {
+            contactPicker.launch(
+                Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+            )
+        }.onFailure {
+            permissionNotice = "Contacts app unavailable. Add the number manually."
         }
     }
 
@@ -216,17 +196,19 @@ fun EmergencyContacts(circle:List<Person>) {
     Text("Call or message up to five contacts yourself. They won’t receive automatic SOS alerts unless they join your circle.",
         style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
     if(contacts.size<5) {
-        Button(onClick=::pickFromContacts,modifier=Modifier.fillMaxWidth().heightIn(min=52.dp),
-            shape=RoundedCornerShape(16.dp),elevation=actionDepth(),
-            colors=ButtonDefaults.buttonColors(containerColor=Coral,contentColor=Ink)) {
-            Icon(Iconsax.Outline.UserAdd,null,Modifier.size(20.dp))
-            Spacer(Modifier.width(10.dp))
-            Text("Choose from contacts")
-        }
-        OutlinedButton(onClick={permissionNotice=null;editor=TrustedContact("", "+91")},
-            modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),shape=RoundedCornerShape(16.dp)) {
-            Text("Enter a number",color=colors.onSurface)
-        }
+        ClayButton(
+            label = "Choose from contacts",
+            modifier = Modifier.fillMaxWidth(),
+            height = 52.dp,
+            leadingIcon = { Icon(Iconsax.Outline.UserAdd, null, Modifier.size(20.dp)) },
+            onClick = ::pickFromContacts,
+        )
+        ClayOutlineButton(
+            label = "Enter a number",
+            modifier = Modifier.fillMaxWidth(),
+            height = 48.dp,
+            onClick = { permissionNotice=null;editor=TrustedContact("", "+91") },
+        )
     }
     permissionNotice?.let { Text(it,style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant) }
     contacts.forEach { person ->

@@ -23,13 +23,15 @@ class LocationPolicyTest {
         assertTrue(LocationPolicy.shouldSend(5000, 5f, 5f, 15f, 60000))
     }
     @Test fun acceleratesOnlyWhenMovingWithPowerAvailable() {
-        assertEquals(10000L,LocationPolicy.interval(0,false,true))
+        assertEquals(5000L,LocationPolicy.interval(0,false,true))
         assertEquals(180000L,LocationPolicy.interval(0,true,true))
     }
 
     @Test fun smoothsOnlyFreshPlausibleSegments() {
-        assertEquals(9000,LocationPolicy.animationMillis(10000,100f,500))
-        assertEquals(4500,LocationPolicy.animationMillis(5000,10f,500))
+        assertEquals(14850,LocationPolicy.animationMillis(15000,185f,600))
+        assertEquals(15000,LocationPolicy.animationMillis(25000,200f,500))
+        assertEquals(9850,LocationPolicy.animationMillis(10000,100f,500))
+        assertEquals(4850,LocationPolicy.animationMillis(5000,10f,500))
         assertEquals(0,LocationPolicy.animationMillis(10000,1f,500))
         assertEquals(0,LocationPolicy.animationMillis(10000,100f,60000))
         assertEquals(0,LocationPolicy.animationMillis(60000,100f,500))
@@ -42,7 +44,7 @@ class LocationPolicyTest {
         assertEquals(300000L,period())
         assertEquals(600000L,period(low=true))
         assertEquals(15000L,period(MotionState.WALKING))
-        assertEquals(15000L,period(MotionState.MOVING_FAST))
+        assertEquals(5000L,period(MotionState.MOVING_FAST))
         assertEquals(15000L,period(MotionState.WALKING,near=true))
         assertEquals(180000L,period(MotionState.MOVING_FAST,low=true))
         assertEquals(30000L,period(pending=true))

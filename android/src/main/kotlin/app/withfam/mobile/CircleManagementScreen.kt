@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,9 +42,14 @@ internal fun CircleManagementScreen(
     val f = m.family
     val colors = MaterialTheme.colorScheme
     val wfColors = WithFamTheme.colors
+    val context = androidx.compose.ui.platform.LocalContext.current
     val myUid = m.currentUid
     val isAdmin = f?.isAdmin(myUid) == true
     val nowMs = remember(f?.myBubbleUntil, f?.people) { System.currentTimeMillis() }
+    val savedCircles = remember(f?.id, f?.name, isAdmin) {
+        if (f?.id != null) MultiCircleStore.upsert(context, f.id, f.name ?: "My circle", isAdmin)
+        else MultiCircleStore.load(context)
+    }
 
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember(f?.name) { mutableStateOf(f?.name.orEmpty()) }
@@ -116,34 +122,14 @@ internal fun CircleManagementScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 m.error?.let { err ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.error.copy(alpha = 0.10f),
-                        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.25f)),
-                    ) {
-                        Text(
-                            err,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            color = colors.error,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
+                    AppleSnackbar(text = err, isError = true, onDismiss = m::clearError)
                 }
                 m.notice?.let { msg ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = Coral.copy(alpha = 0.10f),
-                        border = BorderStroke(1.dp, Coral.copy(alpha = 0.25f)),
-                    ) {
-                        Text(
-                            msg,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            color = colors.onSurface,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                    LaunchedEffect(msg) {
+                        kotlinx.coroutines.delay(3200L)
+                        m.clearNotice()
                     }
+                    AppleSnackbar(text = msg, isError = false, onDismiss = m::clearNotice)
                 }
 
                 // Circle identity card
@@ -177,19 +163,18 @@ internal fun CircleManagementScreen(
                             )
                         }
                         if (isAdmin) {
-                            OutlinedButton(
+                            ClayOutlineButton(
+                                label = "Edit",
+                                enabled = !m.busy,
+                                height = 40.dp,
+                                horizontalPadding = 14.dp,
+                                fillWidth = false,
+                                leadingIcon = { Icon(Iconsax.Outline.Edit2, null, Modifier.size(16.dp), tint = colors.onSurface) },
                                 onClick = {
                                     renameDraft = f.name.orEmpty()
                                     showRenameDialog = true
                                 },
-                                enabled = !m.busy,
-                                shape = CircleShape,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            ) {
-                                Icon(Iconsax.Outline.Edit2, null, Modifier.size(16.dp), tint = colors.onSurface)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Edit", color = colors.onSurface, style = MaterialTheme.typography.labelLarge)
-                            }
+                            )
                         }
                     }
                 }
@@ -212,20 +197,42 @@ internal fun CircleManagementScreen(
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("Add members", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(
-                                "Single-use invite code · Valid for 7 days",
+                                if (f.invitesPaused) "New invites are paused by the admin"
+                                else "Single-use invite code · Valid for 7 days",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )
                         }
-                        Button(
+                        ClayButton(
+                            label = "Invite",
+                            enabled = !m.busy && m.stop == null && !f.invitesPaused,
+                            height = 42.dp,
+                            horizontalPadding = 18.dp,
+                            fillWidth = false,
+                            modifier = Modifier.widthIn(min = 84.dp),
                             onClick = onInvite,
-                            enabled = !m.busy && m.stop == null,
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                            border = BorderStroke(1.dp, Ink),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                    if (isAdmin) {
+                        HorizontalDivider(color = wfColors.glassBorder)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("Invite", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Column(Modifier.weight(1f)) {
+                                Text("Pause new invites", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Blocks creating or redeeming invite codes until turned off",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = f.invitesPaused,
+                                onCheckedChange = { m.setInvitesPaused(it) },
+                                enabled = !m.busy,
+                            )
                         }
                     }
                 }
@@ -309,13 +316,15 @@ internal fun CircleManagementScreen(
                                         color = colors.onSurfaceVariant,
                                     )
                                 }
-                                OutlinedButton(
-                                    onClick = { m.setMyBubble(null) },
+                                ClayOutlineButton(
+                                    label = "End Bubble",
                                     enabled = !m.busy,
-                                    shape = CircleShape,
-                                ) {
-                                    Text("End Bubble", color = colors.onSurface, style = MaterialTheme.typography.labelLarge)
-                                }
+                                    height = 42.dp,
+                                    fillWidth = false,
+                                    borderColor = Coral.copy(alpha = 0.5f),
+                                    lipColorOverride = Coral.copy(alpha = 0.35f),
+                                    onClick = { m.setMyBubble(null) },
+                                )
                             }
                         }
                         else -> {
@@ -325,15 +334,15 @@ internal fun CircleManagementScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 listOf(60 to "1 h", 180 to "3 h", 360 to "6 h").forEach { (mins, label) ->
-                                    OutlinedButton(
-                                        onClick = { m.setMyBubble(mins) },
+                                    ClayOutlineButton(
+                                        label = label,
                                         enabled = !m.busy,
-                                        shape = CircleShape,
+                                        height = 44.dp,
                                         modifier = Modifier.weight(1f),
-                                        border = BorderStroke(1.dp, Coral.copy(alpha = 0.45f)),
-                                    ) {
-                                        Text(label, color = colors.onSurface, fontWeight = FontWeight.SemiBold)
-                                    }
+                                        borderColor = Coral.copy(alpha = 0.45f),
+                                        lipColorOverride = Coral.copy(alpha = 0.28f),
+                                        onClick = { m.setMyBubble(mins) },
+                                    )
                                 }
                             }
                         }
@@ -345,6 +354,52 @@ internal fun CircleManagementScreen(
                         color = colors.onSurfaceVariant,
                         fontSize = 12.sp,
                     )
+
+                    if (m.places.isNotEmpty()) {
+                        HorizontalDivider(color = wfColors.glassBorder)
+                        Text("Auto-Bubble zones", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Tap places where ~1 km Bubble should turn on automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            m.places.forEach { place ->
+                                val selected = place.id in m.autoBubbleZoneIds
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { m.toggleAutoBubbleZone(place.id) },
+                                    label = { Text(place.label) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // FR-36: Multi-circle directory (single active sharing scope enforced).
+                if (savedCircles.isNotEmpty()) {
+                    ModernCard {
+                        Text("Your circles", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        savedCircles.forEach { rec ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(rec.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                if (rec.id == f.id) RolePill("Active", Coral)
+                                else if (rec.isAdmin) RolePill("Admin", colors.onSurfaceVariant)
+                            }
+                        }
+                        Text(
+                            "One circle is active at a time so live sharing scope stays clear and explicit.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 // Members list (no trailing arrows!)
@@ -387,21 +442,17 @@ internal fun CircleManagementScreen(
                 }
 
                 // Leave circle button
-                OutlinedButton(
-                    onClick = { showLeaveDialog = true },
+                ClayOutlineButton(
+                    label = if (isAdmin && f.people.isEmpty()) "Close and leave circle" else "Leave circle",
                     enabled = !m.busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, colors.error.copy(alpha = 0.55f)),
-                ) {
-                    Icon(Iconsax.Outline.Logout, null, Modifier.size(18.dp), tint = colors.error)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (isAdmin && f.people.isEmpty()) "Close and leave circle" else "Leave circle",
-                        color = colors.error,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 50.dp,
+                    contentColor = colors.error,
+                    borderColor = colors.error.copy(alpha = 0.45f),
+                    lipColorOverride = colors.error.copy(alpha = 0.25f),
+                    leadingIcon = { Icon(Iconsax.Outline.Logout, null, Modifier.size(18.dp), tint = colors.error) },
+                    onClick = { showLeaveDialog = true },
+                )
 
                 Spacer(Modifier.height(16.dp))
             }

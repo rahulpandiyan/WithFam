@@ -36,6 +36,7 @@ data class Family(
     val bubbleEnabled: Boolean = true,
     val myBubbleAllowed: Boolean = true,
     val myBubbleUntil: Instant? = null,
+    val invitesPaused: Boolean = false,
 ) {
     val audience get() = grants.map { it.id }.toSet()
     fun isAdmin(uid: String?): Boolean = uid != null && ownerUid == uid
@@ -75,6 +76,10 @@ data class CircleEvent(
     val observedAt: Instant,
     val pushAccepted: Boolean=false,
 )
+internal fun freshLocation(pin: Pin?, now: Long): Pin? =
+    pin?.takeIf { now - it.time.toEpochMilli() in -10000L until 900000L }
+
+class GrantEnded : IOException()
 class ApiFailure(val code: Int) : IOException()
 
 private fun <T> Task<T>.resultOrThrow(): T = try {
@@ -150,6 +155,7 @@ class CheckInApi {
             bubbleEnabled = circleDoc.getBoolean("bubbleEnabled") ?: true,
             myBubbleAllowed = selfDoc?.getBoolean("bubbleAllowed") ?: true,
             myBubbleUntil = selfDoc?.getDate("bubbleUntil")?.toInstant(),
+            invitesPaused = circleDoc.getBoolean("invitesPaused") ?: false,
         )
     }
 
@@ -169,6 +175,10 @@ class CheckInApi {
 
     fun setCircleBubbleEnabled(cid: String, enabled: Boolean) {
         circle(cid).update("bubbleEnabled", enabled).resultOrThrow()
+    }
+
+    fun setInvitesPaused(cid: String, paused: Boolean) {
+        circle(cid).update("invitesPaused", paused).resultOrThrow()
     }
 
     fun setMemberBubbleAllowed(cid: String, memberUid: String, allowed: Boolean) {
@@ -325,16 +335,22 @@ class CheckInApi {
             CirclePlace(doc.id, label, lat, lon, radius, createdBy, createdByName)
         }
 
-    fun registerDeviceToken(deviceId: String, token: String) {
-        val clean = token.trim()
-        if (clean.length !in 20..4096) return
-        db.document("wfUsers/$uid/devices/$deviceId").set(
-            mapOf(
-                "token" to clean,
-                "platform" to "android",
-                "updated" to FieldValue.serverTimestamp(),
-            )
-        ).resultOrThrow()
+    fun syncDeviceToken(owner: String, deviceId: String) {
+        if (uid != owner) return
+        val ref = db.document("wfUsers/$owner/devices/$deviceId")
+        val messaging = com.google.firebase.messaging.FirebaseMessaging.getInstance()
+        val saved = ref.read()
+        var token = messaging.token.resultOrThrow()
+        if (saved.getString("token") == token && saved.getBoolean("unregistered") == true) {
+            messaging.deleteToken().resultOrThrow()
+            token = messaging.token.resultOrThrow()
+            if (token == saved.getString("token")) throw IOException()
+        }
+        if (uid != owner || token.length !in 20..4096) return
+        val updated = saved.getDate("updated")?.time ?: 0L
+        if (saved.getString("token") == token && System.currentTimeMillis()-updated in 0..86400000L) return
+        ref.set(mapOf("token" to token, "platform" to "android",
+            "updated" to FieldValue.serverTimestamp())).resultOrThrow()
     }
 
     private fun timerRef() = db.document("wfTimers/$uid/events/current")
@@ -430,6 +446,49 @@ class CheckInApi {
         ).resultOrThrow()
     }
 
+    fun ackAlert(cid: String, eventId: String, status: String = "CHECKING") {
+        val me = uid
+        val myName = auth.currentUser?.displayName.orEmpty().trim().take(32).ifBlank { "Family member" }
+        val cleanStatus = if (status == "CALLED") "CALLED" else "CHECKING"
+        circle(cid).collection("events").document(eventId)
+            .collection("acks").document(me)
+            .set(
+                mapOf(
+                    "uid" to me,
+                    "name" to myName,
+                    "status" to cleanStatus,
+                    "at" to FieldValue.serverTimestamp(),
+                )
+            ).resultOrThrow()
+    }
+
+    fun observeAlertAcks(cid: String, eventId: String) = callbackFlow<List<AlertAck>> {
+        val listener = circle(cid).collection("events").document(eventId)
+            .collection("acks")
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, failure ->
+                if (failure != null) {
+                    if (failure.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) close()
+                    else close(failure)
+                } else if (snap != null && !snap.metadata.hasPendingWrites()) {
+                    val acks = snap.documents.mapNotNull { d ->
+                        val ackUid = d.getString("uid") ?: return@mapNotNull null
+                        AlertAck(
+                            eventId = eventId,
+                            uid = ackUid,
+                            name = d.getString("name").orEmpty().ifBlank { "Family member" },
+                            status = d.getString("status").orEmpty().ifBlank { "CHECKING" },
+                            at = d.getDate("at")?.toInstant() ?: Instant.now(),
+                        )
+                    }.sortedBy { it.at }
+                    trySend(acks)
+                }
+            }
+        awaitClose { listener.remove() }
+    }.retryWhen { cause, _ ->
+        if ((cause as? FirebaseFirestoreException)?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) false
+        else { delay(15000); true }
+    }
+
     fun events(cid: String) = callbackFlow<List<CircleEvent>> {
         val listener = circle(cid).collection("events")
             .orderBy("observedAt", Query.Direction.DESCENDING)
@@ -486,14 +545,17 @@ class CheckInApi {
                         }
                     }.onStart { emit(null) }
                     else flowOf(null)
-                ref.collection("points").document("latest").live(wake).combine(power) { p,status ->
-                    val time=p?.getDate("time")?.toInstant()
-                    val reading=status?.powerFor(grant.id)
-                    if (p==null || time==null || p.getString("id")!=grant.id.toString()) null
-                    else Pin(peer,p.getDouble("lat")!!,p.getDouble("lon")!!,p.getDouble("accuracy")!!,
-                        time,p.getDouble("speed"),p.getDouble("heading"),
-                        if (grant.battery) reading?.percent ?: p.getLong("battery")?.toInt() else null,
-                        Travel.entries.firstOrNull { it.name==p.getString("travel") },reading?.charging)
+                val points = ref.collection("points").document("latest").live(wake)
+                points.combine(power) { p, status ->
+                    val time = p?.getDate("time")?.toInstant()
+                    val pin = if (p == null || time == null || p.getString("id") != grant.id.toString()) null
+                        else Pin(peer,p.getDouble("lat")!!,p.getDouble("lon")!!,p.getDouble("accuracy")!!,
+                            time,p.getDouble("speed"),p.getDouble("heading"),
+                            travel = Travel.entries.firstOrNull { it.name==p.getString("travel") })
+                    val reading = status?.powerFor(grant.id)
+                    freshLocation(pin, System.currentTimeMillis())?.copy(
+                        battery = if (grant.battery) reading?.percent ?: p?.getLong("battery")?.toInt() else null,
+                        charging = reading?.charging)
                 }.collect { onPin(it) }
             }
             onGrant(null)
@@ -526,12 +588,13 @@ class CheckInApi {
         }.resultOrThrow()
     }
 
-    fun upload(id: UUID, point: android.location.Location, battery: Int, travel: Travel? = null) {
+    fun upload(id: UUID, point: android.location.Location, battery: Int, travel: Travel? = null, travelSpeed: Double? = point.measuredSpeed()) {
         val viewer = outgoing[id] ?: family().grants.find { it.id == id }?.viewer ?: throw ApiFailure(403)
-        val ref = shareRef(uid, viewer)
+        val owner = uid
+        val ref = shareRef(owner, viewer)
         val fix = mutableMapOf<String,Any>("id" to id.toString(), "lat" to point.latitude, "lon" to point.longitude,
             "accuracy" to point.accuracy.toDouble(), "time" to Date(point.time), "received" to FieldValue.serverTimestamp())
-        val speed = point.measuredSpeed()
+        val speed = travelSpeed
         if (speed != null) fix["speed"] = speed
         if (speed!=null && travel!=null) fix["travel"]=travel.name
         point.measuredHeading()?.let { fix["heading"] = it }
@@ -539,12 +602,15 @@ class CheckInApi {
             val grant = tx.get(ref).permission(viewer)
             if (grant?.id != id) false
             else {
-                if (point.time < grant.from.toEpochMilli()) return@runTransaction false
+                if (point.time < grant.from.toEpochMilli()) return@runTransaction true
+                val latest = tx.get(ref.collection("points").document("latest"))
+                if (latest.getString("id") == id.toString() &&
+                    (latest.getDate("time")?.time ?: 0) >= point.time) return@runTransaction true
                 val payload = if (grant.battery && battery in 0..100) fix + ("battery" to battery) else fix
                 tx.set(ref.collection("points").document("latest"),payload)
                 true
             }
-        }.resultOrThrow().also { if (!it) throw ApiFailure(403) }
+        }.resultOrThrow().also { if (!it) throw GrantEnded() }
     }
 
     fun updatePhone(cid: String, phone: String) {
@@ -567,12 +633,20 @@ class CheckInApi {
         val root = db.collection("wfCircles").document()
         enroll(db.batch().set(root,mapOf("name" to name,"owner" to uid)), root.id,"", phone)
     }
-    fun invite(id: String): String {
+    fun invite(id: String, circleName: String? = null, creatorName: String? = null): String {
         repeat(3) {
             val code = InviteCodes.generateShortCode()
+            val payload = mutableMapOf<String, Any>(
+                "circle" to id,
+                "created" to FieldValue.serverTimestamp(),
+                "used" to "",
+                "createdBy" to uid,
+            )
+            circleName?.trim()?.take(48)?.takeIf { it.isNotEmpty() }?.let { payload["circleName"] = it }
+            creatorName?.trim()?.take(32)?.takeIf { it.isNotEmpty() }?.let { payload["createdByName"] = it }
             try {
                 db.document("wfInvites/$code")
-                    .set(mapOf("circle" to id, "created" to FieldValue.serverTimestamp(), "used" to ""))
+                    .set(payload)
                     .resultOrThrow()
                 return code
             } catch (e: ApiFailure) {
@@ -580,6 +654,138 @@ class CheckInApi {
             }
         }
         throw ApiFailure(409)
+    }
+
+    fun previewInvite(code: String): InvitePreview? {
+        val normalized = InviteCodes.normalizeInput(code) ?: throw ApiFailure(400)
+        val snap = db.document("wfInvites/$normalized").read()
+        if (!snap.exists()) return null
+        val createdMs = snap.getDate("created")?.time ?: 0L
+        val expiresMs = if (createdMs > 0L) createdMs + 7L * 24L * 3_600_000L else 0L
+        return InvitePreview(
+            code = normalized,
+            circleName = snap.getString("circleName")?.takeIf { it.isNotBlank() } ?: "WithFam circle",
+            createdByName = snap.getString("createdByName")?.takeIf { it.isNotBlank() },
+            createdAtMs = createdMs,
+            expiresAtMs = expiresMs,
+        )
+    }
+
+    fun revokeInvite(code: String) {
+        val normalized = InviteCodes.normalizeInput(code) ?: return
+        db.document("wfInvites/$normalized").delete().resultOrThrow()
+    }
+
+    fun createGuestTripLink(label: String, lat: Double?, lon: Double?, durationMinutes: Int): GuestTripLink {
+        val me = uid
+        val myName = auth.currentUser?.displayName.orEmpty().trim().take(32).ifBlank { "Family member" }
+        val token = GuestTripLinkStore.generateToken()
+        val nowMs = System.currentTimeMillis()
+        val safeMins = durationMinutes.coerceIn(15, 720)
+        val expiresMs = nowMs + safeMins * 60_000L
+        val cleanLabel = label.trim().take(64).ifBlank { "Live trip" }
+        val payload = mutableMapOf<String, Any>(
+            "owner" to me,
+            "ownerName" to myName,
+            "label" to cleanLabel,
+            "expiresAt" to Date(expiresMs),
+            "created" to FieldValue.serverTimestamp(),
+            "revoked" to false,
+        )
+        if (lat != null && lon != null) {
+            payload["lat"] = lat
+            payload["lon"] = lon
+        }
+        db.document("wfGuestLinks/$token").set(payload).resultOrThrow()
+        return GuestTripLink(token, cleanLabel, expiresMs, nowMs)
+    }
+
+    fun revokeGuestTripLink(token: String) {
+        if (token.isBlank()) return
+        db.document("wfGuestLinks/$token").update("revoked", true).resultOrThrow()
+    }
+
+    fun sendRingPhone(cid: String, targetUid: String) {
+        val me = uid
+        val myName = auth.currentUser?.displayName.orEmpty().trim().take(32).ifBlank { "Family member" }
+        val docId = "ring_${me.take(8)}_${System.currentTimeMillis() / 1000}"
+        circle(cid).collection("events").document(docId).set(
+            mapOf(
+                "eventId" to docId,
+                "circle" to cid,
+                "subject" to me,
+                "subjectName" to myName,
+                "type" to "RING_PHONE",
+                "placeId" to targetUid.take(80),
+                "placeLabel" to targetUid.take(96),
+                "observedAt" to FieldValue.serverTimestamp(),
+                "created" to FieldValue.serverTimestamp(),
+                "dispatched" to false,
+            )
+        ).resultOrThrow()
+    }
+
+    fun sendOnMyWayHome(cid: String, label: String = "Home") {
+        val me = uid
+        val myName = auth.currentUser?.displayName.orEmpty().trim().take(32).ifBlank { "Family member" }
+        val docId = "omw_${me.take(8)}_${System.currentTimeMillis() / 1000}"
+        circle(cid).collection("events").document(docId).set(
+            mapOf(
+                "eventId" to docId,
+                "circle" to cid,
+                "subject" to me,
+                "subjectName" to myName,
+                "type" to "ON_MY_WAY",
+                "placeId" to "",
+                "placeLabel" to label.trim().take(96),
+                "observedAt" to FieldValue.serverTimestamp(),
+                "created" to FieldValue.serverTimestamp(),
+                "dispatched" to false,
+            )
+        ).resultOrThrow()
+    }
+
+    fun sendCircleMessage(cid: String, targetUid: String, text: String) {
+        val clean = text.trim().take(96)
+        if (clean.isEmpty()) return
+        val me = uid
+        val myName = auth.currentUser?.displayName.orEmpty().trim().take(32).ifBlank { "Family member" }
+        val docId = "msg_${me.take(8)}_${System.currentTimeMillis()}"
+        circle(cid).collection("events").document(docId).set(
+            mapOf(
+                "eventId" to docId,
+                "circle" to cid,
+                "subject" to me,
+                "subjectName" to myName,
+                "type" to "CIRCLE_MSG",
+                "placeId" to targetUid.take(80),
+                "placeLabel" to clean,
+                "observedAt" to FieldValue.serverTimestamp(),
+                "created" to FieldValue.serverTimestamp(),
+                "dispatched" to false,
+            )
+        ).resultOrThrow()
+    }
+
+    fun publishDailyOk(cid: String, note: String = "") {
+        val me = uid
+        val myName = auth.currentUser?.displayName.orEmpty().trim().take(32).ifBlank { "Family member" }
+        val dayKey = java.time.LocalDate.now().toString()
+        val docId = "daily_${me.take(12)}_$dayKey"
+        circle(cid).collection("events").document(docId).set(
+            mapOf(
+                "eventId" to docId,
+                "circle" to cid,
+                "subject" to me,
+                "subjectName" to myName,
+                "type" to "DAILY_OK",
+                "placeId" to "",
+                "placeLabel" to note.trim().take(96),
+                "observedAt" to FieldValue.serverTimestamp(),
+                "created" to FieldValue.serverTimestamp(),
+                "dispatched" to false,
+            )
+        ).resultOrThrow()
     }
     fun join(code: String, phone: String? = null) {
         val normalized = InviteCodes.normalizeInput(code) ?: throw ApiFailure(400)

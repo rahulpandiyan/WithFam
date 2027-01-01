@@ -84,6 +84,9 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         private set
     var events by mutableStateOf(emptyList<CircleEvent>())
         private set
+    var alertAcks by mutableStateOf<Map<String, List<AlertAck>>>(emptyMap())
+        private set
+    private val observedAckIds = mutableSetOf<String>()
     var arrivalPatterns by mutableStateOf(emptyList<ArrivalPattern>())
         private set
     var lateArrivalAlerts by mutableStateOf(emptyList<LateArrivalAlert>())
@@ -582,7 +585,22 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
                         val mergedSamples = ArrivalHistoryStore.mergeFromEvents(getApplication(), list)
                         arrivalPatterns = ArrivalPatternModel.learnPatterns(mergedSamples)
                         evaluateLateArrivals(me)
-                        if (initialEventsLoaded) {
+                        val cid = family?.id
+                    if (cid != null) {
+                        val ackCutoff = System.currentTimeMillis() - 6 * 3_600_000L
+                        list.filter { ev ->
+                            ev.type in setOf("SOS", "RIDE_CHECK") && ev.observedAt.toEpochMilli() >= ackCutoff
+                        }.take(5).forEach { ev ->
+                            if (observedAckIds.add(ev.eventId)) {
+                                launch {
+                                    api.observeAlertAcks(cid, ev.eventId).collect { acks ->
+                                        alertAcks = alertAcks + (ev.eventId to acks)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (initialEventsLoaded) {
                             val nowMs = System.currentTimeMillis()
                             list.filter { ev ->
                                 val freshEnough = ev.type !in setOf("ARRIVED", "DEPARTED") ||
@@ -724,7 +742,244 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("circle_sharing_paused", false).apply()
         io { api.join(code, usePhone) }
     }
-    fun generate() = sync { invite = io { api.invite(family!!.id!!) } }
+    var statusOnlyMode by mutableStateOf(StatusOnlyStore.isEnabled(app))
+        private set
+    var invitePreview by mutableStateOf<InvitePreview?>(null)
+        private set
+    var guestTripLink by mutableStateOf(GuestTripLinkStore.load(app))
+        private set
+    var autoBubbleZoneIds by mutableStateOf(AutoBubbleStore.loadIds(app))
+        private set
+
+    fun toggleAutoBubbleZone(placeId: String) {
+        autoBubbleZoneIds = AutoBubbleStore.toggle(getApplication(), placeId)
+    }
+
+    fun createGuestTripLink(label: String, durationMinutes: Int) {
+        if (busy) return
+        val fix = LiveLocationService.lastFix ?: bestUserCoords(getApplication())?.let { (lat, lon) ->
+            Pin("self", lat, lon, 50.0, Instant.now())
+        }
+        viewModelScope.launch {
+            runCatching { io { api.createGuestTripLink(label, fix?.lat, fix?.lon, durationMinutes) } }
+                .onSuccess { link ->
+                    GuestTripLinkStore.save(getApplication(), link)
+                    guestTripLink = link
+                    notice = "Guest trip link created. Revoke it anytime."
+                }
+                .onFailure { error = "Couldn’t create guest link. Check connection." }
+        }
+    }
+
+    fun revokeGuestTripLink() {
+        val current = guestTripLink ?: return
+        GuestTripLinkStore.clear(getApplication())
+        guestTripLink = null
+        viewModelScope.launch {
+            runCatching { io { api.revokeGuestTripLink(current.token) } }
+            notice = "Guest trip link revoked."
+        }
+    }
+
+    fun ringMemberPhone(targetUid: String, targetName: String) {
+        val app = getApplication<Application>()
+        val cid = family?.id ?: return
+        val now = System.currentTimeMillis()
+        if (!RemoteRingerStore.canSendRing(RemoteRingerStore.lastSentMs(app), now)) {
+            notice = "Please wait a moment before ringing again."
+            return
+        }
+        RemoteRingerStore.markSent(app, now)
+        viewModelScope.launch {
+            runCatching { io { api.sendRingPhone(cid, targetUid) } }
+                .onSuccess { notice = "Sent ring request to $targetName (plays only if enabled in their Settings)." }
+                .onFailure { error = "Couldn’t send ring request. Check connection." }
+        }
+    }
+
+    fun sendOnMyWayHome(destinationLabel: String = "Home") {
+        val cid = family?.id ?: return
+        viewModelScope.launch {
+            runCatching { io { api.sendOnMyWayHome(cid, destinationLabel) } }
+                .onSuccess { notice = "Your circle knows you’re on the way to $destinationLabel." }
+                .onFailure { error = "Couldn’t send status. Check connection." }
+        }
+    }
+
+    fun sendCircleMessage(targetUid: String, targetName: String, text: String, onDone: () -> Unit = {}) {
+        val clean = text.trim().take(96)
+        if (clean.isEmpty()) return
+        val cid = family?.id ?: return
+        viewModelScope.launch {
+            runCatching { io { api.sendCircleMessage(cid, targetUid, clean) } }
+                .onSuccess {
+                    notice = "Sent to $targetName."
+                    onDone()
+                }
+                .onFailure { error = "Couldn’t send message. Check connection." }
+        }
+    }
+
+    fun updateStatusOnlyMode(enabled: Boolean) {
+        StatusOnlyStore.setEnabled(getApplication(), enabled)
+        statusOnlyMode = enabled
+        notice = if (enabled) {
+            "Places only mode on — live pin uploads are paused."
+        } else {
+            "Places only mode off — live pin sharing resumes when active."
+        }
+    }
+
+    fun clearInvitePreview() {
+        invitePreview = null
+    }
+
+    fun previewInvite(code: String) {
+        if (busy) return
+        busy = true
+        error = null
+        notice = null
+        viewModelScope.launch {
+            try {
+                val preview = io { api.previewInvite(code) }
+                if (preview == null) {
+                    invitePreview = null
+                    error = "Invite code not found, already used, or expired."
+                } else if (preview.isExpired()) {
+                    invitePreview = null
+                    error = "This invite code has expired. Ask your circle for a new one."
+                } else {
+                    invitePreview = preview
+                }
+            } catch (e: ApiFailure) {
+                invitePreview = null
+                error = if (e.code == 400) "Enter a valid 6-character code (like A7K-9M2)."
+                else "Couldn’t preview this code. It may be used, expired, or paused."
+            } catch (_: IOException) {
+                invitePreview = null
+                error = "Couldn’t reach WithFam. Check your connection and try again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun generate() = sync {
+        val f = family ?: return@sync
+        val cid = f.id ?: return@sync
+        invite = io { api.invite(cid, f.name, name) }
+    }
+
+    fun revokeInvite(code: String) = sync {
+        io { api.revokeInvite(code) }
+        invite = null
+        notice = "Invite code cancelled. It can no longer be used."
+    }
+
+    fun setInvitesPaused(paused: Boolean) = sync {
+        val cid = family?.id ?: return@sync
+        io { api.setInvitesPaused(cid, paused) }
+        notice = if (paused) "New invites paused for this circle." else "New invites re-opened."
+    }
+
+    fun sendDailyOk(onDone: () -> Unit = {}) {
+        val app = getApplication<Application>()
+        DailyCheckInStore.markCheckedIn(app)
+        onDone()
+        val cid = family?.id ?: return
+        viewModelScope.launch {
+            runCatching { io { api.publishDailyOk(cid) } }
+                .onSuccess { notice = "Checked in — your circle knows you’re OK today." }
+                .onFailure { notice = "Saved on this phone. We’ll sync when online." }
+        }
+    }
+
+    /**
+     * FR-54: One-tap Safety Reset (without biometric lock).
+     * Immediately stops live location sharing, revokes outgoing grants, enables Places-only mode,
+     * clears local timer & cab card, and optionally signs out of this device.
+     */
+    fun safetyReset(alsoSignOut: Boolean) {
+        val app = getApplication<Application>()
+        SafetyCheckTimerStore.clear(app)
+        VehicleSafetyStore.clear(app)
+        StatusOnlyStore.setEnabled(app, true)
+        statusOnlyMode = true
+        stopSharing(null)
+        if (alsoSignOut) {
+            signOut()
+        } else {
+            notice = "Safety reset complete: sharing stopped, outgoing access revoked, Places-only on."
+        }
+    }
+
+    /**
+     * Google Play Account Deletion requirement (FR-27):
+     * Revokes outgoing grants, leaves circle if non-admin, deletes profile & device docs,
+     * wipes all local encrypted stores, and permanently deletes the Firebase Auth account.
+     */
+    fun deleteAccount() {
+        if (busy) return
+        val user = CheckInApi.auth.currentUser ?: return
+        val app = getApplication<Application>()
+        val cid = family?.id
+        val isAdmin = family?.isAdmin(user.uid) == true
+        val peerCount = family?.people?.size ?: 0
+        val cachedGrants = family?.grants.orEmpty()
+        busy = true
+        error = null
+        notice = null
+        LiveLocationService.remove(app, null)
+        viewModelScope.launch {
+            try {
+                // Step 1: revoke all outgoing sharing grants and remove cloud profile records cleanly.
+                runCatching {
+                    io {
+                        if (cachedGrants.isNotEmpty()) api.revokeGrants(cachedGrants)
+                        if (cid != null) {
+                            if (isAdmin && peerCount == 0) api.leaveCircle(cid, dissolveIfSolo = true)
+                            else if (!isAdmin) api.leaveCircle(cid, dissolveIfSolo = false)
+                        }
+                    }
+                }
+                // Step 2: delete the Firebase Auth account itself (requires recent login).
+                io { com.google.android.gms.tasks.Tasks.await(user.delete()) }
+                // Step 3: wipe ALL local encrypted data on this phone.
+                EncryptedCheckInQueueStore(app).preferences.edit().clear().apply()
+                prefs.edit().clear().apply()
+                controller.pause()
+                controller.resume()
+                name = null
+                family = null
+                invite = null
+                stop = null
+                pins = emptyList()
+                guestTripLink = null
+                autoBubbleZoneIds = emptySet()
+                stayAnchors.clear()
+                notice = "Your account and local data have been deleted."
+            } catch (e: Exception) {
+                val needReauth = e is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException ||
+                    e.cause is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+                error = if (needReauth) {
+                    "For your security, please sign out, sign back in, and tap Delete account again."
+                } else {
+                    "Couldn’t delete account right now. Check your connection and try again."
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun ackAlert(eventId: String, status: String = "CHECKING") {
+        val cid = family?.id ?: return
+        viewModelScope.launch {
+            runCatching { io { api.ackAlert(cid, eventId, status) } }
+                .onSuccess { notice = "Your circle knows you’re checking on them." }
+                .onFailure { error = "Couldn’t send acknowledgement. Check connection." }
+        }
+    }
 
     fun renameCircle(newName: String) = sync {
         val cid = family?.id ?: return@sync

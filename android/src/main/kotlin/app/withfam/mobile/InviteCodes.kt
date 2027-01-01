@@ -43,7 +43,7 @@ object InviteCodes {
         if (trimmed.isEmpty()) return null
         val extracted = when {
             trimmed.startsWith("withfam://join/", ignoreCase = true) ->
-                trimmed.substringAfter("withfam://join/").substringBefore('?').substringBefore('/')
+                trimmed.substringAfter("withfam://join/").substringBefore('#').substringBefore('?').substringBefore('/')
             else -> trimmed
         }.trim()
 

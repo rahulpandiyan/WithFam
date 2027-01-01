@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import app.withfam.mobile.ui.WithFamTheme
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,7 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
@@ -62,73 +65,109 @@ internal fun AccountFlow(m: FamilyModel) {
     }
     val welcomeDark = WithFamTheme.isDark
     if (welcome) {
-        Box(
-            Modifier
+        val bg = colors.surface
+        Column(
+            modifier = Modifier
                 .fillMaxSize()
-                .background(colors.surface)
-                .systemBarsPadding()
+                .background(bg)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(
+            // Crisp WithFam logo in clean open space above the illustration (zero overlap on any screen).
+            Image(
+                painterResource(if (welcomeDark) R.drawable.withfam_dark else R.drawable.withfam),
+                contentDescription = "WithFam",
                 modifier = Modifier
-                    .widthIn(max = 480.dp).fillMaxHeight().align(Alignment.Center)
-                    .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
+                    .padding(top = 10.dp, bottom = 8.dp)
+                    .width(148.dp),
+            )
+
+            // Full-bleed edge-to-edge hero illustration filling the upper screen cleanly.
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .widthIn(max = 520.dp),
             ) {
                 Image(
-                    painterResource(if (welcomeDark) R.drawable.withfam_dark else R.drawable.withfam),
-                    contentDescription = "WithFam",
-                    modifier = Modifier.width(154.dp).padding(top = 6.dp),
+                    painterResource(R.drawable.hero_almost_home),
+                    contentDescription = "Coming home safely to family",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (welcomeDark) {
+                                Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                                    .clip(RoundedCornerShape(28.dp))
+                            } else Modifier
+                        ),
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
                 )
+                // Soft blend at the bottom edge into the crisp white surface.
+                if (!welcomeDark) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(36.dp)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, bg),
+                                ),
+                            ),
+                    )
+                }
+            }
 
-                Spacer(Modifier.weight(1f))
-
-                Spacer(Modifier.height(20.dp))
-                Image(
-                    painterResource(R.drawable.wf_circle_map), null,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(340f / 280f),
-                    contentScale = ContentScale.Fit,
-                )
-                Spacer(Modifier.height(24.dp))
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 8.dp, bottom = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 Text(
                     "Your family,\none live map.",
                     style = MaterialTheme.typography.displaySmall.copy(
                         fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
-                        fontSize = 36.sp,
-                        lineHeight = 41.sp,
+                        fontSize = 34.sp,
+                        lineHeight = 39.sp,
                         letterSpacing = (-0.8).sp,
                     ),
                     color = colors.onSurface,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     "See who’s home, get arrival alerts and reach your family with SOS.",
-                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                     color = colors.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 12.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
-
-                Spacer(Modifier.height(28.dp))
-
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(22.dp))
                 ClayButton(
                     label = "Get started",
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { go(Stage.Path) },
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 TextButton(
                     onClick = {
                         if (signup) m.toggleAuth()
                         go(Stage.Account)
                     },
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    modifier = Modifier.heightIn(min = 46.dp),
                 ) {
-                    Text("Sign in to an existing account", color = WithFamTheme.colors.placeAccent,
-                        style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                    Text(
+                        "Sign in to an existing account",
+                        color = WithFamTheme.colors.placeAccent,
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center,
+                    )
                 }
-                Spacer(Modifier.height(4.dp))
             }
         }
         return
@@ -146,7 +185,16 @@ internal fun AccountFlow(m: FamilyModel) {
                 }
             }
             if (stage == Stage.Path && !setup) {
-                Image(painterResource(R.drawable.wf_circle_map), null, Modifier.heightIn(max = 180.dp).fillMaxWidth())
+                Image(
+                    painterResource(R.drawable.hero_almost_home),
+                    null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(200.dp)
+                        .clip(RoundedCornerShape(24.dp)),
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
+                )
             }
             m.error?.let { Text(it,color=colors.error) }
             m.notice?.let { Surface(color=colors.primaryContainer,shape=MaterialTheme.shapes.medium) { Text(it,Modifier.padding(16.dp)) } }
@@ -171,7 +219,7 @@ internal fun AccountFlow(m: FamilyModel) {
                         go(Stage.Account)
                     },shape=MaterialTheme.shapes.large,color=WithFamTheme.colors.cardSurface) {
                         Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                            Image(painterResource(if(invited) R.drawable.wf_invite else R.drawable.wf_home),null,Modifier.size(54.dp))
+                            Image(painterResource(if(invited) R.drawable.header_3d_invite else R.drawable.wf_home),null,Modifier.size(54.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(if(invited) "I have an invitation" else "Start a circle",style=MaterialTheme.typography.titleMedium)
                                 Text(if(invited) "Enter your code after sign-in" else "Invite your family after sign-in",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
@@ -253,7 +301,7 @@ internal fun CircleSetup(m: FamilyModel) {
     val validNumber = profilePhone(phone)
     val canNavigate = !m.busy && m.stop == null
     val ready = canNavigate && validNumber != null
-    Image(painterResource(if(join) R.drawable.wf_invite else R.drawable.wf_home), null, Modifier.size(76.dp))
+    Image(painterResource(if(join) R.drawable.header_3d_invite else R.drawable.wf_home), null, Modifier.size(76.dp))
     Text(if(join) "Join your circle" else "Name your circle",Modifier.fillMaxWidth(),style=MaterialTheme.typography.headlineMedium)
     Text("Your circle will see your name, ${m.name}, and can call you even when sharing is paused.",color=MaterialTheme.colorScheme.onSurfaceVariant)
     FamField(
@@ -293,6 +341,7 @@ internal fun CircleSetup(m: FamilyModel) {
             onValueChange = { input ->
                 val cleaned = input.uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(36)
                 code = if (cleaned.replace("-", "").length == 6) InviteCodes.formatDisplayCode(cleaned) else cleaned
+                if (m.invitePreview != null) m.clearInvitePreview()
             },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("6-character invite code") },
@@ -304,7 +353,38 @@ internal fun CircleSetup(m: FamilyModel) {
         if (code.isNotBlank() && normalized == null) {
             Text("Enter a valid 6-character code (like A7K-9M2).", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        Primary("Join circle", ready && normalized != null) { normalized?.let { m.join(it, validNumber) } }
+        val preview = m.invitePreview?.takeIf { normalized != null && it.code == normalized }
+        if (preview != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        "Joining ${preview.circleName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        preview.createdByName?.let { "Invited by $it · Valid single-use code" }
+                            ?: "Valid single-use invite code",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Primary("Join ${preview.circleName}", ready) { m.join(preview.code, validNumber) }
+        } else {
+            ClayOutlineButton(
+                label = "Preview circle",
+                enabled = canNavigate && normalized != null,
+                modifier = Modifier.fillMaxWidth(),
+                height = 48.dp,
+                onClick = { normalized?.let { m.previewInvite(it) } },
+            )
+            Primary("Join circle", ready && normalized != null) { normalized?.let { m.join(it, validNumber) } }
+        }
     } else {
         FamField(title,{title=it.take(48)},Modifier.fillMaxWidth(),label={Text("Circle name")},singleLine=true)
         Primary("Create circle",ready && title.isNotBlank()) { m.create(title.trim(), validNumber) }

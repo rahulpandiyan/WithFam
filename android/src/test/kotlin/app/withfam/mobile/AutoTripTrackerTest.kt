@@ -4,6 +4,20 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class AutoTripTrackerTest {
+    @Test fun detectsDriveFromTwoAccurateSegmentsWithoutSpeedSensor() {
+        val tracker = AutoTripTracker()
+        fun sample(t: Long, lat: Double, distance: Float) {
+            val speed = fallbackTravelSpeed(distance, 10000L, 6f, 6f)
+            tracker.observe(t, 1700000000000L+t, lat, 77.5, speed, 6f, Travel.estimate(speed), null)
+        }
+        sample(10000,13.0,8f)
+        sample(20000,13.0009,100f)
+        assertNull(tracker.activeTrip)
+        sample(30000,13.0018,100f)
+        assertEquals("Driving", tracker.activeTrip?.mode)
+        assertEquals(36, tracker.activeTrip?.peakSpeedKmh)
+    }
+
     @Test
     fun startsTracksAndFinishesTripAutomatically() {
         val tracker = AutoTripTracker()

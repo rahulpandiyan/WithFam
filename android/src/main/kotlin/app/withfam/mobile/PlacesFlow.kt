@@ -877,12 +877,16 @@ private fun PickPlaceOnMapScreen(
 
                 errorMsg?.let { Text(it, color = colors.error, fontSize = 14.sp) }
 
-                Button(
+                ClayButton(
+                    label = if (saving) "Saving…" else "Save place · ${radiusMeters.toInt()} m",
+                    enabled = ready && !saving && !dragging && placeName.isNotBlank() && m.places.size < 20,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 52.dp,
                     onClick = {
                         val trimmed = placeName.trim()
                         if (trimmed.isEmpty()) {
                             errorMsg = "Enter a name for this place."
-                            return@Button
+                            return@ClayButton
                         }
                         saving = true
                         errorMsg = null
@@ -891,19 +895,7 @@ private fun PickPlaceOnMapScreen(
                             if (ok) onSaved() else errorMsg = err ?: "Couldn’t save place."
                         }
                     },
-                    enabled = ready && !saving && !dragging && placeName.isNotBlank() && m.places.size < 20,
-                    elevation = actionDepth(),
-                    modifier = Modifier.fillMaxWidth().heightIn(min=52.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Coral, contentColor = Ink),
-                ) {
-                    Text(
-                        if (saving) "Saving…" else "Save place · ${radiusMeters.toInt()} m",
-                        fontFamily = Manrope,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                    )
-                }
+                )
             }
         }
     }

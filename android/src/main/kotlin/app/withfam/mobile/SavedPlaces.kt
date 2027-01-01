@@ -182,8 +182,11 @@ fun SavedPlacesCard(
                     label = { Text("Place name") },
                 )
 
-                Button(
-                    elevation = actionDepth(),
+                ClayButton(
+                    label = if (saving) "Saving…" else "Save here · 100 m radius",
+                    enabled = !saving && label.isNotBlank() && places.size < 20,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 48.dp,
                     onClick = {
                         val now = System.currentTimeMillis()
                         val live = LiveLocationService.lastFix?.takeIf {
@@ -212,12 +215,7 @@ fun SavedPlacesCard(
                             }
                         }
                     },
-                    enabled = !saving && label.isNotBlank() && places.size < 20,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    border = BorderStroke(1.dp, colors.outline),
-                ) {
-                    Text(if (saving) "Saving…" else "Save here · 100 m radius")
-                }
+                )
             }
 
             status?.let { Text(it, fontSize = 13.sp, color = colors.onSurfaceVariant) }

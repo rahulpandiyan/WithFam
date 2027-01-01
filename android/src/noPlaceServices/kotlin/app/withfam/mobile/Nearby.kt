@@ -8,3 +8,5 @@ internal fun providerSuggestions(context: Context, lat: Double, lon: Double): Li
 internal fun providerSearch(
     context: Context, query: String, lat: Double?, lon: Double?, submitted: Boolean,
 ): List<PlaceCandidate> = emptyList()
+
+internal fun initPlaceServices(context: Context) = Unit

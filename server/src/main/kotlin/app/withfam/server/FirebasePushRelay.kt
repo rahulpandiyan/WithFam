@@ -8,10 +8,8 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
 import com.google.firebase.cloud.FirestoreClient
 import com.google.firebase.messaging.AndroidConfig
-import com.google.firebase.messaging.AndroidNotification
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.MulticastMessage
-import com.google.firebase.messaging.Notification
 import jakarta.annotation.PostConstruct
 import jakarta.annotation.PreDestroy
 import org.slf4j.LoggerFactory
@@ -70,6 +68,10 @@ data class PushPayload(
                 "TRIP_END" -> "🏁 ${cleanPlace.ifBlank { "Trip complete" }}"
                 "RIDE_CHECK" -> "⚠️ Possible impact (unconfirmed) — please call"
                 "RIDE_REPLY" -> "✅ Responded to ride check"
+                "DAILY_OK" -> "☀️ Checked in: I’m OK"
+                "RING_PHONE" -> "🔔 Ringing your phone"
+                "ON_MY_WAY" -> "🏠 On the way to ${cleanPlace.ifBlank { "Home" }}"
+                "CIRCLE_MSG" -> cleanPlace.ifBlank { "Open WithFam for details" }
                 "OVERDUE" -> "⏰ Not at ${cleanPlace.ifBlank { "destination" }} yet — please call"
                 "SOS" -> if (cleanPlace.isNotBlank()) "🚨 Needs help near $cleanPlace"
                 else "🚨 Needs help right now"
@@ -79,6 +81,10 @@ data class PushPayload(
                 "BATTERY_LOW", "BATTERY_CRITICAL" -> "battery_updates_v5" to "wf_low_battery"
                 "ARRIVED" -> "place_arrived_v8" to "wf_arrived"
                 "DEPARTED" -> "place_departed_v8" to "wf_departed"
+                "RING_PHONE" -> "sos_alerts_v6" to "wf_sos"
+                "DAILY_OK" -> "place_arrived_v8" to "wf_arrived"
+                "ON_MY_WAY" -> "place_arrived_v8" to "wf_arrived"
+                "CIRCLE_MSG" -> "place_arrived_v8" to "wf_arrived"
                 "TRIP_START" -> "drive_start_v8" to "wf_drive_start"
                 "TRIP_END" -> "trip_summary_v5" to "wf_drive_complete"
                 "RIDE_CHECK", "SOS" -> "sos_alerts_v8" to "wf_alert"
@@ -207,7 +213,10 @@ class FirebasePushRelay(
         try {
             val doc=ref.get().get(12,TimeUnit.SECONDS)
             if (doc.exists() && key==ref.path+"#"+doc.getString("eventId")) dispatchIfNeeded(firestore,doc)
-        } catch (_: Exception) {
+        } catch (err: Exception) {
+            val cause = generateSequence<Throwable>(err) { it.cause }.last()
+            log.warn("Push attempt {} failed ({}, {})", attempt + 1, cause.javaClass.simpleName,
+                (cause as? com.google.api.gax.rpc.ApiException)?.statusCode?.code ?: "no status")
             if (attempt < 5 && !stopping.get()) {
                 worker.schedule({ deliver(firestore,ref,attempt+1,key) }, 3L shl attempt,TimeUnit.SECONDS)
                 return
@@ -267,26 +276,28 @@ class FirebasePushRelay(
         } else {
             val circleId=doc.getString("circle") ?: return
             val subjectUid=doc.getString("subject") ?: return
-            if (type !in setOf("ARRIVED","DEPARTED","TRIP_START","TRIP_END","SOS","RIDE_CHECK","RIDE_REPLY","BATTERY_LOW","BATTERY_CRITICAL")) return
+            if (type !in setOf("ARRIVED","DEPARTED","TRIP_START","TRIP_END","SOS","RIDE_CHECK","RIDE_REPLY","BATTERY_LOW","BATTERY_CRITICAL","DAILY_OK","RING_PHONE","ON_MY_WAY","CIRCLE_MSG")) return
             val observedMs = doc.getTimestamp("observedAt")?.toDate()?.time
             payload=PushPayload.from(eventId,type,doc.getString("subjectName").orEmpty(),doc.getString("placeLabel").orEmpty(),subjectUid,observedMs)
-            recipients=firestore.document("wfCircles/$circleId").collection("members").get().get().documents.map { it.id }.filter { it!=subjectUid }
+            val allPeers = firestore.document("wfCircles/$circleId").collection("members").get().get().documents.map { it.id }.filter { it!=subjectUid }
+            val targetOnly = doc.getString("placeId")?.takeIf { it.isNotBlank() }
+            recipients = if ((type == "RING_PHONE" || type == "CIRCLE_MSG") && targetOnly != null) allPeers.filter { it == targetOnly } else allPeers
         }
         try {
-            val tokenRefs = mutableListOf<Pair<String, com.google.cloud.firestore.DocumentReference>>()
+            val tokenRefs = mutableListOf<Pair<String, com.google.cloud.firestore.DocumentSnapshot>>()
             for (uid in recipients) {
                 val devices = firestore.document("wfUsers/$uid").collection("devices").get().get().documents
                 devices.forEach { d ->
                     val token = d.getString("token")?.trim()
-                    if (!token.isNullOrBlank() && token.length >= 20) {
-                        tokenRefs.add(token to d.reference)
+                    if (d.getBoolean("unregistered") != true && !token.isNullOrBlank() && token.length >= 20) {
+                        tokenRefs.add(token to d)
                     }
                 }
             }
 
             var sentCount = 0
             if (tokenRefs.isNotEmpty()) {
-                val tokens = tokenRefs.map { it.first }
+                val tokens = tokenRefs.map { it.first }.distinct()
                 // Recheck after token lookup in case arrival/cancellation won the race.
                 if (timer && doc.reference.get().get(10,TimeUnit.SECONDS).updateTime != doc.updateTime) return
                 val message = MulticastMessage.builder()
@@ -308,8 +319,25 @@ class FirebasePushRelay(
 
                 val response = FirebaseMessaging.getInstance().sendEachForMulticast(message)
                 sentCount = response.successCount
+                if (response.failureCount > 0) {
+                    val codes = response.responses.filterNot { it.isSuccessful }
+                        .groupingBy { it.exception?.messagingErrorCode?.name ?: it.exception?.errorCode?.name ?: "unknown" }
+                        .eachCount()
+                    log.warn("Push failures by FCM code: {}", codes)
+                }
 
-                // Relay credentials cannot delete device records. Clients refresh tokens.
+                // Only invalidate the exact version rejected by FCM, never a concurrent refresh.
+                response.responses.forEachIndexed { index, result ->
+                    if (result.exception?.messagingErrorCode == com.google.firebase.messaging.MessagingErrorCode.UNREGISTERED) {
+                        tokenRefs.filter { it.first == tokens[index] }.forEach { (_, device) ->
+                            runCatching {
+                                device.reference.update(mapOf("unregistered" to true),
+                                    com.google.cloud.firestore.Precondition.updatedAt(device.updateTime!!))
+                                    .get(5,TimeUnit.SECONDS)
+                            }.onFailure { log.warn("Device refresh marker skipped ({})", it.javaClass.simpleName) }
+                        }
+                    }
+                }
             }
 
             check(sentCount > 0) { "No accepted FCM sends" }

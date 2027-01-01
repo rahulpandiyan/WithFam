@@ -553,17 +553,16 @@ internal fun createAvatarPinBitmap(
 }
 
 /**
- * Renders a modern lighthouse-style directional view beam pointing UP (north = 0°)
- * and centered on the exact GPS coordinate so Mappls/Mapbox rotates it smoothly in real
- * time with the user's phone compass or GPS heading.
- * Uses layered ambient glow + luminous inner beam core + subtle distance arc for a soft,
- * high-craft modern look instead of a flat hard-edged triangle.
+ * Renders a sleek, modern directional wedge beam pointing UP (north = 0°),
+ * centered on the exact GPS coordinate so Mappls/Mapbox rotates it smoothly with
+ * the user's phone compass or GPS heading. Styled as a narrow tapering trapezoid
+ * with smooth opacity fade and crisp tapering side edges in WithFam's brand color.
  */
 internal fun createHeadingConeBitmap(color: Int, density: Float): Bitmap {
     val dp = { v: Float -> v * density }
-    val radius = dp(104f)
+    val reach = dp(172f)
     val pad = dp(8f)
-    val size = ((radius + pad) * 2f).toInt().coerceAtLeast(1)
+    val size = ((reach + pad) * 2f).toInt().coerceAtLeast(1)
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     val cx = size / 2f
@@ -572,16 +571,26 @@ internal fun createHeadingConeBitmap(color: Int, density: Float): Bitmap {
     val r = Color.red(color)
     val g = Color.green(color)
     val b = Color.blue(color)
-    val outerRect = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
 
-    // 1. Soft wide ambient outer glow (78° sweep around North = -90°)
-    val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = RadialGradient(
-            cx, cy, radius,
+    val halfNear = dp(6f)
+    val halfFar = reach * tan(Math.toRadians(16.0)).toFloat()
+    val tipY = cy - reach
+
+    // 1. Clean tapering wedge fill fading smoothly to transparent
+    val beamPath = Path().apply {
+        moveTo(cx - halfNear, cy)
+        lineTo(cx - halfFar, tipY)
+        lineTo(cx + halfFar, tipY)
+        lineTo(cx + halfNear, cy)
+        close()
+    }
+    val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            cx, cy, cx, tipY,
             intArrayOf(
-                Color.argb(110, r, g, b),
-                Color.argb(58, r, g, b),
-                Color.argb(20, r, g, b),
+                Color.argb(148, r, g, b),
+                Color.argb(88, r, g, b),
+                Color.argb(34, r, g, b),
                 Color.argb(0, r, g, b),
             ),
             floatArrayOf(0f, 0.35f, 0.72f, 1f),
@@ -589,66 +598,51 @@ internal fun createHeadingConeBitmap(color: Int, density: Float): Bitmap {
         )
         style = Paint.Style.FILL
     }
-    canvas.drawArc(outerRect, -129f, 78f, true, outerPaint)
+    canvas.drawPath(beamPath, beamPaint)
 
-    // 2. Bright focused inner lighthouse beam core (40° sweep)
-    val coreRadius = radius * 0.92f
-    val coreRect = RectF(cx - coreRadius, cy - coreRadius, cx + coreRadius, cy + coreRadius)
-    val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = RadialGradient(
-            cx, cy, coreRadius,
+    // 2. Subtle inner faceted ribbon for crisp modern depth (no lighthouse glare)
+    val innerNear = halfNear * 0.36f
+    val innerFar = halfFar * 0.36f
+    val innerPath = Path().apply {
+        moveTo(cx - innerNear, cy)
+        lineTo(cx - innerFar, tipY)
+        lineTo(cx + innerFar, tipY)
+        lineTo(cx + innerNear, cy)
+        close()
+    }
+    val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            cx, cy, cx, tipY,
             intArrayOf(
-                Color.argb(165, r, g, b),
-                Color.argb(85, r, g, b),
-                Color.argb(24, r, g, b),
+                Color.argb(68, r, g, b),
+                Color.argb(30, r, g, b),
                 Color.argb(0, r, g, b),
             ),
-            floatArrayOf(0f, 0.30f, 0.68f, 1f),
+            floatArrayOf(0f, 0.55f, 1f),
             Shader.TileMode.CLAMP,
         )
         style = Paint.Style.FILL
     }
-    canvas.drawArc(coreRect, -110f, 40f, true, corePaint)
+    canvas.drawPath(innerPath, innerPaint)
 
-    // 3. Soft center highlight ray (14° narrow lighthouse center glint)
-    val glintRadius = radius * 0.78f
-    val glintRect = RectF(cx - glintRadius, cy - glintRadius, cx + glintRadius, cy + glintRadius)
-    val glintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = RadialGradient(
-            cx, cy, glintRadius,
+    // 3. Crisp tapering edge lines along left and right sides
+    val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            cx, cy, cx, tipY,
             intArrayOf(
-                Color.argb(190, 255, 255, 255),
-                Color.argb(85, r, g, b),
+                Color.argb(176, r, g, b),
+                Color.argb(98, r, g, b),
                 Color.argb(0, r, g, b),
             ),
-            floatArrayOf(0f, 0.25f, 1f),
+            floatArrayOf(0f, 0.58f, 1f),
             Shader.TileMode.CLAMP,
         )
-        style = Paint.Style.FILL
-    }
-    canvas.drawArc(glintRect, -97f, 14f, true, glintPaint)
-
-    // 4. Delicate radar/range arc at 54% radius so the beam reads clearly at a glance
-    val arcR = radius * 0.54f
-    val arcRect = RectF(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
-    val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        this.color = Color.argb(72, r, g, b)
         style = Paint.Style.STROKE
-        strokeWidth = dp(1.4f)
+        strokeWidth = dp(1.6f)
         strokeCap = Paint.Cap.ROUND
     }
-    canvas.drawArc(arcRect, -122f, 64f, false, arcPaint)
-
-    // 5. Crisp translucent anchor glow right beneath the pin origin
-    val hubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        shader = RadialGradient(
-            cx, cy, dp(16f),
-            intArrayOf(Color.argb(130, r, g, b), Color.argb(0, r, g, b)),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-    }
-    canvas.drawCircle(cx, cy, dp(16f), hubPaint)
+    canvas.drawLine(cx - halfNear, cy, cx - halfFar, tipY, edgePaint)
+    canvas.drawLine(cx + halfNear, cy, cx + halfFar, tipY, edgePaint)
     return bitmap
 }
 
@@ -1009,7 +1003,7 @@ private fun drawTravelIcon(
             canvas.drawLine(cx + r * 0.04f, cy - r * 0.18f, cx + r * 0.50f, cy + r * 0.06f, stroke)
             canvas.drawLine(cx + r * 0.04f, cy - r * 0.18f, cx - r * 0.42f, cy + r * 0.10f, stroke)
         }
-        Travel.CYCLE.badge, Travel.MOTO.badge, Travel.RIDE.badge -> {
+        Travel.CYCLE.badge, Travel.MOTO.badge -> {
             // Two wheels + frame
             canvas.drawCircle(cx - r * 0.52f, cy + r * 0.34f, r * 0.32f, stroke)
             canvas.drawCircle(cx + r * 0.52f, cy + r * 0.34f, r * 0.32f, stroke)
@@ -1025,7 +1019,7 @@ private fun drawTravelIcon(
             canvas.drawLine(cx - r * 0.38f, cy + r * 0.58f, cx - r * 0.52f, cy + r * 0.84f, stroke)
             canvas.drawLine(cx + r * 0.38f, cy + r * 0.58f, cx + r * 0.52f, cy + r * 0.84f, stroke)
         }
-        Travel.CAR.badge, Travel.AUTO.badge -> {
+        Travel.CAR.badge, Travel.RIDE.badge, Travel.AUTO.badge -> {
             val body = RectF(cx - r * 0.82f, cy - r * 0.06f, cx + r * 0.82f, cy + r * 0.46f)
             canvas.drawRoundRect(body, dp(2f), dp(2f), fill)
             val roof = Path().apply {

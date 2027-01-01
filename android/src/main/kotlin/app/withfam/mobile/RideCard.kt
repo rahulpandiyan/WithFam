@@ -67,7 +67,7 @@ fun RideCard(m: FamilyModel) {
                     val left=((state.deadline-now+999)/1000).coerceAtLeast(0)
                     Text(if(state.practice) "Practice · $left s" else "Possible impact · $left s",style=MaterialTheme.typography.headlineSmall)
                     Text(state.message, style = MaterialTheme.typography.bodySmall)
-                    Button({ride?.dismiss()},Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text("Cancel check") }
+                    ClayButton(label = "Cancel check", modifier = Modifier.fillMaxWidth(), height = 48.dp, onClick = { ride?.dismiss() })
                 }
                 state.active -> {
                     if(state.detected) Text("Ride detected automatically",style=MaterialTheme.typography.labelLarge)
@@ -86,14 +86,20 @@ fun RideCard(m: FamilyModel) {
                         }
                     }
                     Text("Your choice never changes alerts. Manage sharing and learning in Ride settings.",style=MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    if(state.repliedTo!=null) Button({ ride?.respond() }){ Text("Tell my circle I’ve responded") }
-                    OutlinedButton({LiveLocationService.running?.endRide()},Modifier.fillMaxWidth().heightIn(min=48.dp)){ Text("End ride check") }
+                    if(state.repliedTo!=null) ClayButton(label = "Tell my circle I’ve responded", height = 46.dp, onClick = { ride?.respond() })
+                    ClayOutlineButton(label = "End ride check", modifier = Modifier.fillMaxWidth(), height = 48.dp, onClick = { LiveLocationService.running?.endRide() })
                 }
                 else -> {
                     Text("If your phone detects a hard impact followed by a stop, it asks if you’re okay before alerting your circle.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button({ automatic=false;saveSummary=false;dialog=true }, Modifier.weight(1f).heightIn(min=48.dp), enabled=ready && family?.id!=null) { Text("Start check") }
-                        OutlinedButton({ride?.practice()}, Modifier.weight(1f).heightIn(min=48.dp), enabled=ready) { Text("Practice 15 s", color = colors.onSurface) }
+                        ClayButton(
+                            label = "Start check",
+                            enabled = ready && family?.id != null,
+                            modifier = Modifier.weight(1f),
+                            height = 48.dp,
+                            onClick = { automatic=false;saveSummary=false;dialog=true },
+                        )
+                        ClayOutlineButton(label = "Practice 15 s", enabled = ready, modifier = Modifier.weight(1f), height = 48.dp, onClick = { ride?.practice() })
                     }
                 }
             }

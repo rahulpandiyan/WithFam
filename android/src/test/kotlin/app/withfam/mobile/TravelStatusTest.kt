@@ -4,6 +4,17 @@ import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 
 class TravelStatusTest {
+    @Test fun drivingWithMissingSpeedRejectsDriftAndGaps() {
+        assertEquals(10.0, fallbackTravelSpeed(100f,10000L,6f,9f))
+        assertNull(fallbackTravelSpeed(60f,8000L,19f,19f))
+        assertNull(fallbackTravelSpeed(500f,60000L,5f,5f))
+        assertNull(fallbackTravelSpeed(500f,5000L,5f,5f))
+        assertEquals(Travel.WALK,Travel.estimate(1.4, Travel.RIDE))
+        val detector = TripDetector()
+        assertFalse(detector.observe(1000L,3.5,6f,Travel.CAR))
+        assertTrue(detector.observe(7000L,3.5,6f,Travel.CAR))
+    }
+
     @Test fun hintsAndStops() {
         assertEquals(Travel.CYCLE,Travel.estimate(6.0,Travel.CYCLE))
         assertEquals(Travel.RIDE,Travel.estimate(8.0))
@@ -72,7 +83,7 @@ class TravelStatusTest {
         assertNull(pin.sheetMovement(0,office,true))
         assertEquals("Walking",pin.travelLabel(0))
         assertEquals("Walking",pin.copy(speed=1.05).sheetMovement(0,null))
-        assertEquals("Walking · 5 km/h · E",pin.sheetMovement(0,null,true))
+        assertEquals("Walking \u00b7 5 km/h \u00b7 E",pin.sheetMovement(0,null,true))
     }
     @Test fun resetAllowsImmediateNextTripAndNoisyFixesPreserveIdleTimer() {
         val t=TripDetector()

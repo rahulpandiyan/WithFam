@@ -116,7 +116,8 @@ fun FullScreenFamilyMap(
     var cameraTick by remember { mutableIntStateOf(0) }
     var cameraZoomBucket by remember { mutableIntStateOf(130) }
     val loadedIcons = remember { mutableStateMapOf<String, Boolean>() }
-    val styleUri = if (dark) Style.DARK else Style.MAPBOX_STREETS
+    var reload by remember { mutableIntStateOf(0) }
+    var loadTimedOut by remember { mutableStateOf(false) }
 
     val wfColors = WithFamTheme.colors
     val surfacePill = wfColors.glassSurface
@@ -153,11 +154,22 @@ fun FullScreenFamilyMap(
     }
     val mapboxMap: MapboxMap = mapView.mapboxMap
 
-    LaunchedEffect(bottomOverlayPadding, density) {
-        val marginPx = (bottomOverlayPadding.value + 10f) * density
-        mapView.logo.marginBottom = marginPx
-        mapView.logo.marginLeft = 14f * density
-        mapView.attribution.marginBottom = marginPx
+    val widthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    LaunchedEffect(bottomOverlayPadding, controlsBottomPadding, showControls, showViewMenu, density, widthDp) {
+        // Center the attribution in the gap between the wider SOS pill and layers control.
+        val narrow = showControls && widthDp < 330
+        val left = if (showControls && !narrow) (widthDp - 116f) / 2f + 24f else 14f
+        val marginPx = when {
+            narrow -> controlsBottomPadding.value + 72f
+            showControls -> controlsBottomPadding.value + 5f
+            else -> bottomOverlayPadding.value + 5f
+        } * density
+        // Keep the native attribution panel accessible from Map view.
+        val bottom = if (showControls && showViewMenu) marginPx else 4f * density
+        mapView.logo.marginBottom = bottom
+        mapView.logo.marginLeft = left * density
+        mapView.attribution.marginLeft = (left + 92f) * density
+        mapView.attribution.marginBottom = bottom
     }
 
     DisposableEffect(lifecycleOwner, mapView) {
@@ -218,13 +230,44 @@ fun FullScreenFamilyMap(
         }
     }
 
-    LaunchedEffect(mapView, selectedStyleUri) {
+    LaunchedEffect(mapView, selectedStyleUri, reload) {
+        loadTimedOut = false
+        mapReady = false
+        styleRef = null
         mapboxMap.loadStyle(selectedStyleUri) { style ->
             installOverlayLayers(style, selectedStyleUri == Style.DARK, traffic)
             loadedIcons.clear()
             styleRef = style
             mapReady = true
+            loadTimedOut = false
         }
+        kotlinx.coroutines.delay(12000)
+        if (!mapReady) loadTimedOut = true
+    }
+
+    LaunchedEffect(styleRef, activeRoute) {
+        val source = styleRef?.getSourceAs<GeoJsonSource>("wf-route") ?: return@LaunchedEffect
+        val segments = activeRoute?.let { route ->
+            route.segments.ifEmpty { listOf(TrafficRouteSegment(route.level, route.points)) }
+        }.orEmpty()
+        val features = segments.filter { it.points.size >= 2 }.map { segment ->
+            val path = segment.points.map { (lat, lon) -> Point.fromLngLat(lon, lat) }
+            Feature.fromGeometry(com.mapbox.geojson.LineString.fromLngLats(path)).apply {
+                addStringProperty("trafficLevel", segment.level.name)
+            }
+        }
+        source.featureCollection(FeatureCollection.fromFeatures(features))
+    }
+
+    LaunchedEffect(mapReady, fitRouteTick, activeRoute?.points) {
+        if (!mapReady || fitRouteTick <= 0) return@LaunchedEffect
+        val points = activeRoute?.points.orEmpty().map { (lat, lon) -> Point.fromLngLat(lon, lat) }
+        if (points.size < 2) return@LaunchedEffect
+        val pad = 48.0 * density
+        val inset = EdgeInsets(pad + topOverlayPadding.value * density, pad,
+            pad + bottomOverlayPadding.value * density, pad)
+        mapboxMap.cameraForCoordinates(points, CameraOptions.Builder().pitch(0.0).build(), inset,
+            maxZoom = 16.0, offset = null) { mapboxMap.flyTo(it, mapAnimationOptions { duration(600) }) }
     }
 
     LaunchedEffect(styleRef, traffic) {
@@ -319,16 +362,15 @@ fun FullScreenFamilyMap(
                         addNumberProperty("sort", if (isSelected) 10 else 0)
                     })
                     val coneBearing: Double? = when {
+                        pin.subject != "self" -> null
                         bubbled -> null
-                        pin.subject == "self" -> deviceHeading?.toDouble() ?: pin.heading
-                        !stale -> pin.heading
-                        else -> null
+                        else -> deviceHeading?.toDouble() ?: pin.heading
                     }
                     coneBearing?.let { bearing ->
-                        val headingKey = if (pin.subject == "self") "wf_heading_self" else "wf_heading_family"
+                        val headingKey = "wf_heading_self_v2"
                         if (loadedIcons[headingKey] != true) {
                             val color = android.graphics.Color.parseColor(
-                                if (pin.subject == "self") (if (dark) "#8C527D" else "#46273F") else "#FF596A"
+                                if (dark) "#D9688E" else "#B0305C"
                             )
                             style.addImage(headingKey, createHeadingConeBitmap(color, density))
                             loadedIcons[headingKey] = true
@@ -416,12 +458,12 @@ fun FullScreenFamilyMap(
                 onTap = { id -> select(id) },
             )
         }
-        val animatedPinBadges = remember(mapReady, fixes, members, now, cameraTick, follow, density) {
+        val animatedPinBadges = remember(mapReady, pins, members, now, cameraTick, follow, density) {
             if (!mapReady || !canPlayAnimatedWebp()) return@remember emptyList()
             val w = mapView.width.toFloat()
             val h = mapView.height.toFloat()
             val result = mutableListOf<AnimatedPinBadge>()
-            val groups = groupPinsAtSamePlace(fixes, radiusMeters = 55.0)
+            val groups = groupPinsAtSamePlace(pins, radiusMeters = 55.0)
             groups.forEach { group ->
                 val resolved = group.mapNotNull { p -> members.find { it.id == p.subject }?.let { p to it } }
                 val groupContainsFollow = resolved.any { it.first.subject == follow }
@@ -457,6 +499,11 @@ fun FullScreenFamilyMap(
                 dark = dark,
                 onTap = { id -> select(id) },
             )
+        }
+        if (loadTimedOut) {
+            Button(onClick = { reload++ }, modifier = Modifier.align(Alignment.Center)) {
+                Text("Map unavailable. Tap to retry")
+            }
         }
         if (showControls) Column(
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = controlsBottomPadding + 14.dp),
@@ -603,6 +650,17 @@ private fun installOverlayLayers(style: Style, dark: Boolean, trafficEnabled: Bo
             visibility(if (trafficEnabled) Visibility.VISIBLE else Visibility.NONE)
         }
     )
+    style.addSource(geoJsonSource("wf-route") { featureCollection(FeatureCollection.fromFeatures(emptyList())) })
+    style.addLayer(lineLayer("wf-route-line", "wf-route") {
+        lineWidth(5.0)
+        lineColor(match {
+            get { literal("trafficLevel") }
+            literal("HEAVY"); literal("#DC2626")
+            literal("SLOW"); literal("#F59E0B")
+            literal("CLEAR"); literal("#16A34A")
+            literal("#2563EB")
+        })
+    })
     style.addSource(geoJsonSource(ACCURACY_SOURCE) { featureCollection(FeatureCollection.fromFeatures(emptyList())) })
     style.addSource(geoJsonSource(HEADING_SOURCE) { featureCollection(FeatureCollection.fromFeatures(emptyList())) })
     style.addSource(geoJsonSource(PIN_SOURCE) { featureCollection(FeatureCollection.fromFeatures(emptyList())) })

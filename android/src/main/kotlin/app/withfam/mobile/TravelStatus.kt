@@ -4,7 +4,7 @@ import kotlin.math.*
 
 enum class Travel(val badge: String) {
     STILL("Stopped"), WALK("Walking"), RUN("Running"), CYCLE("Cycling"),
-    RIDE("Riding"), CAR("Car"), MOTO("Motorbike"), BUS("Bus"), RAIL("Train"), AUTO("Auto"), MOVING("Moving");
+    RIDE("Driving"), CAR("Car"), MOTO("Motorbike"), BUS("Bus"), RAIL("Train"), AUTO("Auto"), MOVING("Moving");
 
     companion object {
         // A walking-speed reading with uncertainty spanning zero is weak
@@ -25,7 +25,7 @@ enum class Travel(val badge: String) {
             "Auto-rickshaw" -> AUTO
             "Bus" -> BUS
             "Train or metro" -> RAIL
-            "Motorized travel" -> RIDE
+            "Motorized travel", "Riding", "Driving" -> RIDE
             else -> null
         }
 
@@ -37,7 +37,7 @@ enum class Travel(val badge: String) {
                 hint==CYCLE && speed<18 -> CYCLE
                 hint==RUN && speed<10 -> RUN
                 hint==WALK && speed<3 -> WALK
-                hint==RIDE -> RIDE
+                hint==RIDE && speed>=2.5 -> RIDE
                 speed in .8..1.95 -> WALK
                 speed>=5.56 -> RIDE
                 else -> MOVING
@@ -83,7 +83,7 @@ class TripDetector {
             if (!travelling) idle=-1
             return travelling
         }
-        val moving=speed>=5.56 || (speed>=2.5 && hint in setOf(Travel.CYCLE,Travel.RIDE))
+        val moving=speed>=5.56 || (speed>=2.5 && hint in setOf(Travel.CYCLE,Travel.RIDE,Travel.CAR,Travel.MOTO,Travel.BUS,Travel.AUTO,Travel.RAIL))
         if (moving && !(hint==Travel.RUN && speed<10)) {
             if(first<0) first=time
             if(time-first>=5000) travelling=true
@@ -158,4 +158,10 @@ internal fun Pin.sheetMovement(age: Long, place: CirclePlace?, includeHeading: B
     }
     val mode = travelLabel(age)?.takeUnless { cleaned == 0 && it == Travel.MOVING.badge }
     return listOfNotNull(mode, kmh, direction).joinToString(" · ").ifEmpty { null }
+}
+
+internal fun fallbackTravelSpeed(distance: Float, elapsedMs: Long, before: Float, after: Float): Double? {
+    if (elapsedMs !in 3000..30000 || before !in 0.1f..20f || after !in 0.1f..20f) return null
+    if (distance < 2 * (before + after)) return null
+    return (distance * 1000.0 / elapsedMs).takeIf { it in 5.56..55.0 }
 }

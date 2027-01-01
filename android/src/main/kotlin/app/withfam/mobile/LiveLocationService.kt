@@ -351,6 +351,8 @@ class LiveLocationService : Service(), LocationListener {
             return START_NOT_STICKY
         }
         if (intent?.hasExtra("id") != true) {
+            if (active.isNotEmpty() && running === this) return START_STICKY
+            if (restoring?.isActive == true) return START_STICKY
             val hasOngoing = !prefs.contains("stop") &&
                 !prefs.getStringSet("ongoing", emptySet()).isNullOrEmpty()
             runCatching { startForeground(41, notification()) }
@@ -399,6 +401,7 @@ class LiveLocationService : Service(), LocationListener {
 
     // Only restore grants explicitly started on this installation, after a fresh server check.
     // Retries transient network errors so a reboot/update on flaky signal never kills sharing permanently.
+    private var restoring: Job? = null
     private fun restore() {
         val saved = prefs.getStringSet("ongoing", emptySet()).orEmpty()
         if (saved.isEmpty() || prefs.contains("stop") || !allowed() || !backgroundAllowed(this)) {
@@ -408,7 +411,7 @@ class LiveLocationService : Service(), LocationListener {
         scheduleKeepAlive(this)
         status = "Checking your sharing settings"
         try { startForeground(41, notification()) } catch (_: SecurityException) { stopSelf(); return }
-        scope.launch {
+        restoring = scope.launch {
             var lastError: Exception? = null
             for (waitMs in listOf(0L, 3000L, 10000L, 25000L)) {
                 if (waitMs > 0L) delay(waitMs)
@@ -417,14 +420,20 @@ class LiveLocationService : Service(), LocationListener {
                 if (current.isEmpty()) { stopSelf(); return@launch }
                 try {
                     val family = withContext(Dispatchers.IO) { api.family() }
+                    val stillSaved = prefs.getStringSet("ongoing", emptySet()).orEmpty()
+                    if (prefs.contains("stop") || prefs.getBoolean("circle_sharing_paused", false) ||
+                        !allowed() || !backgroundAllowed(this@LiveLocationService)) {
+                        if (active.isEmpty()) stopSelf()
+                        return@launch
+                    }
                     var restored = 0
                     for (grant in family.grants) {
-                        if (grant.until != null || grant.id.toString() !in current || prefs.contains("stop")) continue
+                        if (grant.until != null || grant.id.toString() !in current || grant.id.toString() !in stillSaved) continue
                         val viewer = family.people.firstOrNull { it.id == grant.viewer } ?: continue
                         start(this@LiveLocationService, grant.id, Long.MAX_VALUE, viewer.name, grant.from.toEpochMilli() + 1)
                         restored++
                     }
-                    if (restored == 0) {
+                    if (restored == 0 && active.isEmpty() && stillSaved == current) {
                         // Server confirmed no active ongoing grants — clean up local state.
                         prefs.edit().remove("ongoing").apply()
                         cancelKeepAlive(this@LiveLocationService)
@@ -722,7 +731,11 @@ class LiveLocationService : Service(), LocationListener {
         previous = point
         ride.fix(elapsed,point.measuredSpeed(),point.accuracy)
         drive = monitor.observe(point.measuredSpeed(),point.time,point.accuracy)
-        val speed = point.measuredSpeed()?.toFloat()
+        // Position-derived speed is only for the map and trip history, never crash detection.
+        val travelSpeed = point.measuredSpeed() ?: old?.let {
+            fallbackTravelSpeed(distance, elapsed - it.elapsedRealtimeNanos / 1000000, it.accuracy, point.accuracy)
+        }
+        val speed = travelSpeed?.toFloat()
         val hint=activityHint?.takeIf { elapsed<hintUntil }
         val currentRide=RideGuard.ui
         if (SystemClock.elapsedRealtime()-elapsed<=5000) {
@@ -743,7 +756,7 @@ class LiveLocationService : Service(), LocationListener {
         val guess=TransportFusion.combine(point.measuredSpeed() ?: 0.0,ride.label,neural)
         val inferred=if (guess==Travel.CYCLE && hint==Travel.RIDE) guess else hint?.takeUnless { it==Travel.STILL } ?: guess
         val fine=selected ?: guess?.takeIf { (speed ?: 0f)>2.5f && hint!=Travel.CYCLE && it in setOf(Travel.CAR,Travel.MOTO,Travel.BUS,Travel.RAIL,Travel.AUTO) }
-        val rawActivity=Travel.estimate(point.measuredSpeed(),inferred,fine)
+        val rawActivity=Travel.estimate(travelSpeed,inferred,fine)
         val activity = if (selected == null && rawActivity in listOf(Travel.RIDE,Travel.CAR)) {
             val uid = CheckInApi.auth.currentUser?.uid
             val activeTrip = currentTrip
@@ -772,7 +785,7 @@ class LiveLocationService : Service(), LocationListener {
             wallTimeMillis = point.time,
             lat = point.latitude,
             lon = point.longitude,
-            speedMps = point.measuredSpeed(),
+            speedMps = travelSpeed,
             accuracyMeters = point.accuracy,
             travel = activity,
             placeLabel = matchedPlaceLabel,
@@ -814,7 +827,7 @@ class LiveLocationService : Service(), LocationListener {
         }
         if (paused) return
         val powerNow=BatteryHealth.fromAndroid(this)
-        lastFix=point.localPin().copy(travel=activity,battery=powerNow.percent,charging=powerNow.charging)
+        lastFix=point.localPin().copy(speed=travelSpeed,travel=activity,battery=powerNow.percent,charging=powerNow.charging)
         val shareMode=true
         val observed = MotionClassifier.classify(MotionSample(distance,
             elapsed - (old?.elapsedRealtimeNanos?.div(1000000) ?: elapsed),speed,
@@ -846,9 +859,13 @@ class LiveLocationService : Service(), LocationListener {
             acquireUntil=elapsed+40000L
             nextBoost=elapsed+45000L
         }
+        val dataSaver = prefs.getBoolean("travelDataSaver", false)
         val targetInterval = when {
             LocationPolicy.acquiring(elapsed,acquireUntil,low) && elapsed+20000L<acquireUntil -> 5000L
             !low && engines.any { it.confirmingExit } -> 5000L
+            !low && state == MotionState.MOVING_FAST && !dataSaver && still == 0 &&
+                (speed ?: 0f) >= 5.56f && point.accuracy <= 30f -> LocationPolicy.interval(0, false, true)
+            !low && state == MotionState.MOVING_FAST && boost == null && !ride.burst -> 15000L
             !low && (ride.burst || elapsed<acquireUntil || elapsed<viewingUntil) -> 10000L
             else ->
             LocationPolicy.sampling(state,still,low,engines.any { it.hasPendingTransition },
@@ -863,8 +880,13 @@ class LiveLocationService : Service(), LocationListener {
         val clearLabel=sentTravel!=null && !shareMode
         val changed=sharedTravel!=sentTravel && sharedTravel!=null && last!=null &&
             elapsed-last.elapsedRealtimeNanos/1000000>=4500L
+        // FR-07: Status-only ("Places only") mode skips live coordinate uploads while keeping local place alerts.
+        if (StatusOnlyStore.isEnabled(this)) {
+            update("Places only · no live pin")
+            return
+        }
         // Preserve stops, mode changes, place events, and emergency updates.
-        if (prefs.getBoolean("travelDataSaver",false) && boost == null && RideGuard.ui.deadline == 0L && !rideBurst() &&
+        if (dataSaver && boost == null && RideGuard.ui.deadline == 0L && !rideBurst() &&
             last != null && !changed && !stopped && !clearLabel &&
             elapsed - last.elapsedRealtimeNanos / 1000000 < 30000L) return
         if (uploading || last != null && !changed && !stopped && !clearLabel && !LocationPolicy.shouldSend(elapsed - last.elapsedRealtimeNanos / 1000000,
@@ -872,16 +894,26 @@ class LiveLocationService : Service(), LocationListener {
         uploading = true
         scope.launch {
             try {
-                for (id in active.toList()) {
-                    if (paused) break
-                    if (id !in active || point.time < validFrom.getValue(id) || System.currentTimeMillis() >= recipients.getValue(id).first) continue
-                    try {
-                        withContext(Dispatchers.IO) { api.upload(id, point, getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),sharedTravel) }
-                    } catch (e: ApiFailure) {
-                        if (e.code == 403 || e.code == 401) active = active - id else throw e
+                val battery = getSystemService(BatteryManager::class.java)
+                    .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                val results = active.toList().map { id ->
+                    async {
+                        if (paused || id !in active || point.time < validFrom.getValue(id) ||
+                            System.currentTimeMillis() >= recipients.getValue(id).first) return@async false
+                        try {
+                            withContext(Dispatchers.IO) { api.upload(id, point, battery, sharedTravel, travelSpeed) }
+                            true
+                        } catch (_: GrantEnded) {
+                            active = active - id
+                            true
+                        } catch (_: IOException) {
+                            false
+                        }
                     }
-                }
-                if (active.isEmpty()) stopSelf() else if (!paused) {
+                }.awaitAll()
+                if (active.isEmpty()) stopSelf()
+                else if (!paused && false in results) update("Update unconfirmed - retrying")
+                else if (!paused) {
                     sentTravel=sharedTravel
                     sent = point
                     update("Sharing active")
@@ -1038,17 +1070,24 @@ class RestoreSharing : BroadcastReceiver() {
             action == "android.intent.action.QUICKBOOT_POWERON" ||
             action == "com.htc.intent.action.QUICKBOOT_POWERON"
         if (!allowedAction) return
-        val prefs = EncryptedCheckInQueueStore(context).preferences
-        if (prefs.contains("stop") || prefs.getStringSet("ongoing", emptySet()).isNullOrEmpty()) return
-        LiveLocationService.scheduleKeepAlive(context)
-        if (!context.sharingReady() || !backgroundAllowed(context)) return
-        try {
-            context.startForegroundService(Intent(context, LiveLocationService::class.java))
-        } catch (_: IllegalStateException) {
-            // Android 12+ restricted immediate FGS start — schedule WorkManager retry automatically.
-            LiveLocationService.scheduleImmediateRestore(context)
-        } catch (_: SecurityException) {
-            /* Location permission was revoked; FamilyModel auto-resumes once re-granted. */
-        }
+        resumeOngoingSharing(context)
+    }
+}
+
+// A fresh transition may wake the process after Android reclaimed the service.
+// restore() still checks the account and every grant with Firestore before publishing.
+internal fun resumeOngoingSharing(context: Context) {
+    if (LiveLocationService.running != null) return
+    val prefs = EncryptedCheckInQueueStore(context).preferences
+    if (prefs.contains("stop") || prefs.getBoolean("circle_sharing_paused", false) ||
+        prefs.getStringSet("ongoing", emptySet()).isNullOrEmpty()) return
+    LiveLocationService.scheduleKeepAlive(context)
+    if (!context.sharingReady() || !backgroundAllowed(context)) return
+    try {
+        context.startForegroundService(Intent(context, LiveLocationService::class.java))
+    } catch (_: IllegalStateException) {
+        LiveLocationService.scheduleImmediateRestore(context)
+    } catch (_: SecurityException) {
+        // Recheck access on the next foreground launch.
     }
 }
