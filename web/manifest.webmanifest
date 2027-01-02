@@ -1,0 +1,14 @@
+{
+  "name": "WithFam — Family Location Sharing & Safety",
+  "short_name": "WithFam",
+  "description": "Voluntary family location sharing, place alerts, trip insights, and SOS safety tools built for adult families in India.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#fff5f3",
+  "theme_color": "#ff596a",
+  "lang": "en-IN",
+  "icons": [
+    { "src": "/assets/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/assets/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

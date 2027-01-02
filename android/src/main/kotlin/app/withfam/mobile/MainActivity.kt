@@ -30,6 +30,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.semantics
@@ -104,6 +105,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            splashScreen.setOnExitAnimationListener { splash ->
+                splash.animate().alpha(0f).scaleX(1.04f).scaleY(1.04f)
+                    .setDuration(180L).withEndAction { splash.remove() }.start()
+            }
+        }
         enableEdgeToEdge()
         themeMode = ThemePrefs.load(this)
         if (BuildConfig.MAP_PROVIDER == "hybrid") initPlaceServices(this)
@@ -191,7 +198,7 @@ private fun WithFamApp(
     var focusedMemberId by remember(m.name) { mutableStateOf<String?>(null) }
     val rideState=RideGuard.ui
     if (rideState.deadline>0 && tab!=AppTab.SAFETY && m.name!=null) {
-        AlertDialog(onDismissRequest={tab=AppTab.SAFETY},
+        FamDialog(onDismissRequest={tab=AppTab.SAFETY},
             title={ Text(if(rideState.practice) "Practice ride check" else "Possible impact. Are you okay?") },
             text={Text(rideState.message)},
             confirmButton={TextButton({LiveLocationService.running?.ride?.dismiss()}){Text("Cancel check")}},
@@ -332,14 +339,15 @@ private fun WithFamApp(
     }
 
     val colors = MaterialTheme.colorScheme
-    Box(Modifier.fillMaxSize().background(colors.surface)) {
+    Column(Modifier.fillMaxSize().background(colors.surface)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
         Column(
             Modifier
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .weight(1f)
+                .fillMaxWidth()
                 .imePadding()
-                .fillMaxSize()
                 .verticalScroll(key(tab) { rememberScrollState() })
-                .padding(bottom = 110.dp),
+                .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             val openSettings = { settings = PreferencePage.Home }
@@ -351,7 +359,7 @@ private fun WithFamApp(
                     R.drawable.header_3d_driving,
                     openSettings,
                 )
-                AppTab.SAFETY -> PageIntro("Safety", "SOS and roadside rescue", R.drawable.header_3d_safety, openSettings)
+                AppTab.SAFETY -> PageIntro("Safety", "Emergency contacts and roadside help", R.drawable.header_3d_safety, openSettings)
                 AppTab.FAMILY -> PageIntro(m.family?.name ?: "Family",
                     (m.family?.people.orEmpty().size + 1).toString() + " in your circle",
                     R.drawable.place_3d_home, openSettings)
@@ -414,7 +422,7 @@ private fun WithFamApp(
                 }
             }
         }
-        Box(Modifier.align(Alignment.BottomCenter)) {
+        Box(Modifier.fillMaxWidth()) {
             CoralPopBottomBar(
                 selected = tab,
                 onSelect = { next ->
@@ -827,7 +835,7 @@ private fun FullScreenMapScreen(
     val selfPin = mapState.pins.find { it.subject == "self" }
     val showingDetail = detailPerson != null && detailPin != null
     if (detailPerson != null && detailPin == null) {
-        MissingLocationSheet(detailPerson, m.busy, m.error != null, m::refresh) {
+        MissingLocationSheet(m, detailPerson, m.busy, m.error != null, m::refresh) {
             detailMemberId = null
             follow = "all"
         }
@@ -844,7 +852,7 @@ private fun FullScreenMapScreen(
     val screenHeight = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
     val controlsBottomPad = sheetBase + bodyHeight
     val mapBottomPad = if (showingDetail) {
-        val peek = if (detailPerson!!.id == "self") 0.255f else 0.33f
+        val peek = if (detailPerson!!.id == "self") MEMBER_SHEET_PEEK_SELF else MEMBER_SHEET_PEEK_PEER
         (screenHeight * peek) + 12.dp
     } else bottomClearance
 
@@ -1063,37 +1071,24 @@ private fun FullScreenMapScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            Modifier
-                                .width(40.dp)
-                                .height(4.dp)
-                                .background(colors.onSurfaceVariant.copy(alpha = 0.35f), CircleShape)
-                        )
+                        FamGrip()
                         val f = m.family
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                f?.name ?: "My circle",
-                                Modifier.weight(1f),
-                                style = MaterialTheme.typography.titleMedium, fontSize=22.sp, maxLines=1, overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                            )
-                            if (f?.id != null) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Box(
-                                        Modifier.size(8.dp).background(
-                                            if (m.connected) wfColors.statusLive else wfColors.statusWarning,
-                                            CircleShape,
-                                        )
-                                    )
-                                    Text(
-                                        if (m.connected) if (f.people.isEmpty()) "Only you" else (f.people.size + 1).toString() + " members" else "Connecting…",
-                                        fontSize = 12.sp,
-                                        color = colors.onSurfaceVariant,
-                                    )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(f?.name ?: "My circle", style = MaterialTheme.typography.headlineSmall,
+                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                if (f?.id != null) Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(Modifier.size(7.dp).background(
+                                        if (m.connected) wfColors.statusLive else wfColors.statusWarning, CircleShape))
+                                    Text(when {
+                                        !m.connected -> "Connecting…"
+                                        f.people.isEmpty() -> "Only you"
+                                        else -> "${f.people.size + 1} members"
+                                    }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                                 }
                             }
+                            if (f?.id != null) FamPortraits(listOf(Person("self", m.name.orEmpty(), photo = f.photo)) + f.people)
                         }
                     }
 
@@ -1322,7 +1317,9 @@ internal fun ClayButton(
                 scaleX = scale
                 scaleY = scale
             }
+            .then(if (enabled && !pressed) Modifier.shadow(3.dp, CircleShape, clip = false) else Modifier)
             .background(fill, CircleShape)
+            .clip(CircleShape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -1476,62 +1473,22 @@ internal fun FamilyScreen(
         return
     }
 
-    ModernCard {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        f.name ?: "My circle",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (f.isAdmin(m.currentUid)) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Coral.copy(alpha = if (WithFamTheme.isDark) 0.22f else 0.12f),
-                        ) {
-                            Text(
-                                "Admin",
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Coral,
-                            )
-                        }
-                    }
-                }
-                Text(
-                    if (f.isAdmin(m.currentUid)) "Rename circle, Bubble access, members"
-                    else "Bubble privacy, members, leave circle",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            ClayOutlineButton(
-                label = "Manage circle",
-                enabled = !m.busy,
-                height = 42.dp,
-                horizontalPadding = 14.dp,
-                fillWidth = false,
-                onClick = onManageCircle,
-            )
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FamTitle(if (f.isAdmin(m.currentUid)) "Circle admin" else "Circle member", compact = true)
+            Text(if (f.isAdmin(m.currentUid)) "Manage members and privacy" else "View members and privacy",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        ClayOutlineButton(label = "Manage circle", enabled = !m.busy, height = 48.dp,
+            horizontalPadding = 14.dp, fillWidth = false, onClick = onManageCircle)
     }
 
     ModernCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Image(painterResource(R.drawable.header_3d_invite), null, Modifier.size(52.dp))
             Column(Modifier.weight(1f)) {
-                Text("Invite family", style = MaterialTheme.typography.titleMedium)
+                FamTitle("Invite family", compact = true)
                 Text("One person per code · Valid for 7 days", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -1542,7 +1499,7 @@ internal fun FamilyScreen(
     }
 
     ModernCard {
-        Text("Circle members", style = MaterialTheme.typography.titleMedium)
+        FamTitle("Circle members", compact = true)
         if (f.people.isEmpty()) {
             Text(
                 "Invite family members to add them to your circle.",

@@ -13,8 +13,6 @@ import android.location.Geocoder
 import android.location.Location
 import android.net.Uri
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -87,23 +85,8 @@ fun Avatar(person: Person, color: Color, size: Dp = 44.dp) {
     Box(Modifier.size(size).background(Color.White,CircleShape).padding(2.dp)
         .clip(CircleShape).background(color),contentAlignment=Alignment.Center) {
         if (photo != null) Image(photo,person.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
-        else Text(person.name.trim().take(1).uppercase(),color=Color.White,fontWeight=FontWeight.Bold,fontSize=17.sp)
+        else Text(person.name.trim().take(1).uppercase(),color=Color.White,fontWeight=FontWeight.Bold,fontSize=if(size >= 88.dp) 36.sp else 17.sp)
     }
-}
-
-@Composable
-fun PhotoSettings(m: FamilyModel,f: Family) {
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { it?.let(m::changePhoto) }
-    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-        Avatar(Person("self",m.name.orEmpty(),photo=f.photo),Color(0xFF46273F),52.dp)
-        OutlinedButton({ picker.launch("image/*") },enabled=!m.busy) {
-            Text(if (f.photo == null) "Add my photo" else "Change photo",color=MaterialTheme.colorScheme.onSurface)
-        }
-        if (f.photo != null) TextButton({ m.changePhoto(null) },enabled=!m.busy) {
-            Text("Remove",color=MaterialTheme.colorScheme.error)
-        }
-    }
-    Text("Your circle sees a cropped copy of this photo.",style=MaterialTheme.typography.bodySmall)
 }
 
 private val addressCache = java.util.concurrent.ConcurrentHashMap<String, String>()

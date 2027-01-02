@@ -28,7 +28,7 @@ internal fun GoogleAccess(m: FamilyModel) {
         leadingIcon = { Image(painterResource(R.drawable.google_logo), null, Modifier.size(20.dp)) },
         onClick = { consent = true },
     )
-    if (consent) AlertDialog(onDismissRequest={consent=false},
+    if (consent) FamDialog(onDismissRequest={consent=false},
         title={Text("Continue with Google")},
         text={Text("We’ll use your Google name and email to sign in or create an account. By continuing, you confirm you’re 18 or older. Your location stays private until you share it.")},
         dismissButton={TextButton({consent=false}) { Text("Cancel", color=MaterialTheme.colorScheme.onSurfaceVariant) }},

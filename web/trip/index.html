@@ -1,106 +1,301 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="robots" content="noindex,nofollow,noarchive" />
-  <meta name="referrer" content="no-referrer" />
-  <title>WithFam — Shared Trip Link</title>
-  <style>
-    :root { --coral:#FF596A; --ink:#150B14; --bg:#F7F7FA; --card:#FFFFFF; --muted:#5E525D; --err:#B91C1C; --ok:#166534; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--ink); display:flex; min-height:100vh; align-items:center; justify-content:center; padding:20px; }
-    .card { background:var(--card); border-radius:28px; padding:28px; max-width:440px; width:100%; box-shadow:0 10px 34px rgba(21,11,20,.07); }
-    .pill { display:inline-block; background:#FFE5EA; color:#B3263E; font-weight:800; font-size:11px; letter-spacing:1.4px; padding:6px 12px; border-radius:999px; }
-    h1 { margin:14px 0 6px; font-size:24px; letter-spacing:-0.4px; }
-    .sub { color:var(--muted); font-size:14px; line-height:1.5; margin:0 0 18px; }
-    .meta { background:var(--bg); border-radius:18px; padding:14px 16px; margin-bottom:16px; font-size:14px; line-height:1.5; }
-    .btn { display:block; width:100%; text-align:center; background:var(--coral); color:#150B14; font-weight:800; padding:14px 20px; border-radius:999px; text-decoration:none; font-size:15px; border:none; cursor:pointer; }
-    .err { color:var(--err); background:#FEF2F2; border-radius:18px; padding:16px; font-size:14px; line-height:1.5; }
-    .foot { margin-top:16px; font-size:12px; color:var(--muted); text-align:center; line-height:1.45; }
-  </style>
-</head>
-<body>
-  <main class="card" id="app">
-    <span class="pill">WITHFAM · GUEST TRIP LINK</span>
-    <h1 id="title">Loading shared trip…</h1>
-    <p class="sub" id="subtitle">Checking whether this temporary link is still active.</p>
+<!doctype html>
+<html lang="en-IN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="referrer" content="no-referrer">
+<title>Shared trip · WithFam</title>
+<meta name="description" content="Open a temporary WithFam trip link shared by someone you know.">
+<meta name="theme-color" content="#fff5f3">
+<meta property="og:site_name" content="WithFam">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="en_IN">
+<meta property="og:title" content="Shared trip · WithFam">
+<meta property="og:description" content="Follow this temporary WithFam trip link safely. Expires automatically or when stopped by the sender.">
+<meta property="og:image" content="https://withfam-ec54d.web.app/assets/og-trip.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="WithFam — Follow this trip safely">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Shared trip · WithFam">
+<meta name="twitter:description" content="Follow this temporary WithFam trip link safely. Expires automatically or when stopped by the sender.">
+<meta name="twitter:image" content="https://withfam-ec54d.web.app/assets/og-trip.jpg">
+<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg"><link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="preload" as="font" type="font/ttf" href="/assets/Manrope_700Bold.ttf" crossorigin>
+<link rel="stylesheet" href="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css">
+<link rel="stylesheet" href="/site.css"><script defer src="/site.js"></script>
+<script defer src="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js"></script>
+<style>
+  .trip-wrap{padding:48px 0 88px}
+  .trip-card{max-width:680px;margin:0 auto;background:#fff;border:1px solid #ede4e8;border-radius:28px;padding:32px;box-shadow:0 16px 38px rgba(21,11,20,.06)}
+  .trip-badge{display:inline-flex;align-items:center;gap:8px;background:var(--blush);color:#9a223a;font-size:13px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;padding:7px 14px;border-radius:999px}
+  .trip-dot{width:8px;height:8px;border-radius:50%;background:var(--coral);display:inline-block}
+  .trip-dot.live{animation:wfpulse 1.6s ease-in-out infinite}
+  @keyframes wfpulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.45);opacity:.45}}
+  .trip-card h2{font-size:clamp(26px,3.2vw,36px);letter-spacing:-.04em;line-height:1.15;margin:16px 0 8px;color:var(--ink)}
+  .trip-sub{font-size:16px;line-height:1.6;color:var(--muted);margin:0 0 20px}
+  #trip-map{width:100%;height:300px;border-radius:20px;overflow:hidden;border:1px solid #ede4e8;margin:0 0 18px;background:#f7f3f1;z-index:1}
+  .wf-pin-wrap{position:relative;width:24px;height:24px}
+  .wf-pin-halo{position:absolute;inset:-8px;border-radius:50%;background:rgba(255,89,106,.24);animation:wfpulse 1.8s ease-out infinite}
+  .wf-pin-core{position:absolute;inset:3px;border-radius:50%;background:#FF596A;border:3px solid #fff;box-shadow:0 3px 10px rgba(21,11,20,.3)}
+  .trip-meta{background:#fcf4e7;border-radius:18px;padding:15px 18px;margin:0 0 20px;display:grid;gap:8px;font-size:15px;color:#44343e}
+  .trip-meta div{display:flex;justify-content:space-between;gap:16px;align-items:baseline}
+  .trip-meta strong{color:var(--ink);font-weight:700}
+  .trip-notice{background:var(--blush);border-radius:18px;padding:16px 18px;margin:0 0 22px;font-size:15px;line-height:1.6;color:#7a1f33}
+  .trip-actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+  .trip-actions .btn{justify-content:center}
+  .trip-link{color:#95223b;font-weight:700;text-underline-offset:4px;font-size:15px}
+  .trip-foot{margin:20px 0 0;font-size:13px;color:var(--muted);line-height:1.5}
+  .trip-foot a{color:#95223b;font-weight:700;text-underline-offset:3px}
+  @media(max-width:600px){.trip-wrap{padding:28px 0 64px}.trip-card{padding:22px 18px;border-radius:22px}#trip-map{height:250px}.trip-meta div{flex-direction:column;gap:2px}.trip-actions .btn{width:100%}}
+</style>
+</head><body id="top">
+<a class="skip" href="#main">Skip to content</a>
+<header><div class="wrap bar">
+<a href="/" aria-label="WithFam home"><img class="brand" src="/assets/brand.svg" alt="WithFam"></a>
+<nav id="nav" aria-label="Main">
+<div class="nav-main">
+<a href="/#guide">Features</a>
+<a href="/#how">How it works</a>
+<a href="/#safety">Sharing controls</a>
+<a href="/#faq">FAQs</a>
+</div>
+<details class="nav-more"><summary>More</summary>
+<div class="nav-pages">
+<div><strong>Company</strong><a href="/about">About us</a><a href="/blog">Blog</a><a href="/release-notes">What&rsquo;s new</a><a href="/contact">Contact us</a></div>
+<div><strong>Help &amp; safety</strong><a href="/support">Help &amp; contact</a><a href="/safety">Safety guide</a><a href="/permissions">App permissions</a><a href="/delete-account">Delete account</a></div>
+<div><strong>Legal</strong><a href="/privacy">Privacy policy</a><a href="/terms">Terms of use</a><a href="/cookies">Cookies &amp; storage</a><a href="/community-guidelines">Community guidelines</a><a href="/grievance">DPDP rights &amp; grievances</a><a href="/law-enforcement">Law enforcement</a><a href="/credits">Credits &amp; licenses</a></div>
+</div></details>
+<a class="btn top" href="/#download"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Download</a>
+</nav>
+<button class="toggle" hidden aria-expanded="false" aria-controls="nav" aria-label="Menu"><i></i><i></i></button>
+</div></header>
+
+<main id="main">
+<div class="policy-head"><div class="wrap">
+<div><a href="/" class="return-home">← Home</a>
+<h1>Shared trip</h1><p>A temporary trip link shared from WithFam. Active links update automatically while driving and expire when the timer ends or the sender stops sharing.</p></div>
+<div class="policy-art" aria-hidden="true"><img src="/assets/mode_3d_auto.png" alt=""></div>
+</div></div>
+
+<div class="wrap trip-wrap">
+  <section class="trip-card" id="app" aria-live="polite">
+    <span class="trip-badge" id="badge">Guest trip link</span>
+    <h2 id="title">Checking trip link…</h2>
+    <p class="trip-sub" id="subtitle">One moment while we confirm whether this link is still active.</p>
     <div id="content"></div>
-    <p class="foot">Zero ads · Zero cookies · Zero tracking · Revocable anytime by the sender. In an emergency in India, call <strong>112</strong> directly.</p>
-  </main>
-  <script>
-    (async () => {
-      const titleEl = document.getElementById('title');
-      const subEl = document.getElementById('subtitle');
-      const contentEl = document.getElementById('content');
-      const parts = location.pathname.split('/').filter(Boolean);
-      const token = (parts[0] === 'trip' && parts[1]) ? parts[1] : new URLSearchParams(location.search).get('t') || '';
+    <p class="trip-foot">Need help? Visit our <a href="/safety">Safety guide</a>.</p>
+  </section>
+</div>
+</main>
 
-      function showError(msg) {
-        titleEl.textContent = 'Link unavailable';
-        subEl.textContent = '';
-        contentEl.innerHTML = '';
-        const div = document.createElement('div');
-        div.className = 'err';
-        div.textContent = msg;
-        contentEl.appendChild(div);
+<footer><div class="wrap"><div class="footgrid"><div><a href="/"><img src="/assets/white.svg" alt="WithFam" class="brand"></a><p><strong class="tagline">Together, wherever life takes you.</strong>A little closer, even when apart.</p></div>
+<div><b>Explore</b><a href="/about">About us</a><a href="/blog">Blog</a><a href="/release-notes">What&rsquo;s new</a><a href="/contact">Contact us</a></div>
+<div><b>Safety &amp; support</b><a href="/safety">Safety guide</a><a href="/permissions">App permissions</a><a href="/support">Help &amp; contact</a><a href="/delete-account">Delete account</a></div>
+<div><b>Legal</b><a href="/privacy">Privacy policy</a><a href="/terms">Terms of use</a><a href="/cookies">Cookies &amp; storage</a><a href="/community-guidelines">Community guidelines</a><a href="/grievance">DPDP rights &amp; grievances</a><a href="/law-enforcement">Law enforcement</a><a href="/credits">Credits &amp; licenses</a></div></div>
+<div class="credit"><span>© WithFam</span><span style="display:inline-flex;gap:16px;align-items:center"><a href="https://www.linkedin.com/" target="_blank" rel="noopener" aria-label="WithFam on LinkedIn" style="display:inline-flex;color:inherit"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4.98 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM3 9h4v12H3V9Zm7 0h3.8v1.7h.05c.53-.98 1.83-2 3.77-2 4.03 0 4.78 2.65 4.78 6.1V21h-4v-5.5c0-1.31-.02-3-1.83-3s-2.11 1.43-2.11 2.9V21h-4V9Z"/></svg></a><a href="https://www.instagram.com/" target="_blank" rel="noopener" aria-label="WithFam on Instagram" style="display:inline-flex;color:inherit"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/></svg></a><a href="https://x.com/" target="_blank" rel="noopener" aria-label="WithFam on X" style="display:inline-flex;color:inherit"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2H21.5l-7.11 8.126L22.75 22h-6.54l-5.12-6.695L5.23 22H1.97l7.6-8.69L1.5 2h6.7l4.63 6.12L18.244 2Zm-1.14 18h1.8L7.23 3.9H5.3L17.104 20Z"/></svg></a></span></div></div></footer>
+
+<script src="/trip/config.js"></script>
+<script>
+  (() => {
+    const badgeEl = document.getElementById('badge');
+    const titleEl = document.getElementById('title');
+    const subEl = document.getElementById('subtitle');
+    const contentEl = document.getElementById('content');
+    const parts = location.pathname.split('/').filter(Boolean);
+    const token = (parts[0] === 'trip' && parts[1]) ? parts[1] : new URLSearchParams(location.search).get('t') || '';
+
+    let map = null;
+    let marker = null;
+    let pollTimer = null;
+    let mapsBtn = null;
+    let updatedValEl = null;
+    let expValEl = null;
+
+    function stopPolling() {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    }
+
+    function showUnavailable(heading, msg) {
+      stopPolling();
+      badgeEl.textContent = 'Unavailable';
+      titleEl.textContent = heading;
+      subEl.textContent = '';
+      contentEl.innerHTML = '';
+
+      const box = document.createElement('div');
+      box.className = 'trip-notice';
+      box.textContent = msg;
+      contentEl.appendChild(box);
+
+      const actions = document.createElement('div');
+      actions.className = 'trip-actions';
+      const home = document.createElement('a');
+      home.className = 'btn';
+      home.href = '/';
+      home.textContent = 'Back to WithFam';
+      actions.appendChild(home);
+      contentEl.appendChild(actions);
+    }
+
+    const trailCoords = [];
+    function initOrUpdateMap(lat, lon) {
+      const container = document.getElementById('trip-map');
+      if (!container || !window.mapboxgl) return;
+      const last = trailCoords[trailCoords.length - 1];
+      if (!last || last[0] !== lon || last[1] !== lat) trailCoords.push([lon, lat]);
+      if (!map) {
+        mapboxgl.accessToken = window.WITHFAM_MAPBOX_TOKEN || '';
+        map = new mapboxgl.Map({
+          container,
+          style: 'mapbox://styles/mapbox/streets-v12',
+          center: [lon, lat],
+          zoom: 15.2,
+          scrollZoom: false,
+          attributionControl: true,
+        });
+        map.addControl(new mapboxgl.NavigationControl({ showCompass: false }), 'top-right');
+        const el = document.createElement('div');
+        el.className = 'wf-pin-wrap';
+        el.innerHTML = '<span class="wf-pin-halo"></span><span class="wf-pin-core"></span>';
+        marker = new mapboxgl.Marker({ element: el, anchor: 'center' }).setLngLat([lon, lat]).addTo(map);
+        map.on('load', () => {
+          map.addSource('wf-trail', {
+            type: 'geojson',
+            data: { type: 'Feature', geometry: { type: 'LineString', coordinates: trailCoords } }
+          });
+          map.addLayer({
+            id: 'wf-trail-line',
+            type: 'line',
+            source: 'wf-trail',
+            layout: { 'line-join': 'round', 'line-cap': 'round' },
+            paint: { 'line-color': '#FF596A', 'line-width': 4, 'line-opacity': 0.82 }
+          });
+        });
+      } else {
+        marker.setLngLat([lon, lat]);
+        map.easeTo({ center: [lon, lat], duration: 900 });
+        const src = map.getSource('wf-trail');
+        if (src) src.setData({ type: 'Feature', geometry: { type: 'LineString', coordinates: trailCoords } });
       }
+    }
 
-      if (!token || !/^[A-Za-z0-9_-]{16,64}$/.test(token)) {
-        showError('This link is invalid. Ask the sender for a fresh WithFam trip link.');
-        return;
-      }
-
+    async function loadTrip(initial) {
       try {
         const res = await fetch(`https://firestore.googleapis.com/v1/projects/withfam-ec54d/databases/(default)/documents/wfGuestLinks/${encodeURIComponent(token)}`, { cache: 'no-store' });
         if (res.status === 403 || res.status === 404) {
-          showError('This trip link has expired or been revoked by the sender.');
+          showUnavailable('Link expired or stopped', 'This trip link has expired or was stopped by the sender.');
           return;
         }
         if (!res.ok) {
-          showError('Could not check this trip link right now. Please try again in a moment.');
+          if (initial) showUnavailable('Could not load trip', 'Please try opening this link again in a moment.');
           return;
         }
+
         const doc = await res.json();
         const f = doc.fields || {};
         const revoked = f.revoked && f.revoked.booleanValue === true;
         const expStr = f.expiresAt && f.expiresAt.timestampValue;
         const expDate = expStr ? new Date(expStr) : null;
         if (revoked || (expDate && expDate.getTime() <= Date.now())) {
-          showError('This trip link has expired or been revoked by the sender.');
+          showUnavailable('Link expired or stopped', 'This trip link has expired or was stopped by the sender.');
           return;
         }
-        const label = (f.label && f.label.stringValue) || 'Live trip';
+
+        const label = (f.label && f.label.stringValue) || 'Shared trip';
         const owner = (f.ownerName && f.ownerName.stringValue) || 'Someone';
         const lat = f.lat && (typeof f.lat.doubleValue === 'number' ? f.lat.doubleValue : Number(f.lat.integerValue));
         const lon = f.lon && (typeof f.lon.doubleValue === 'number' ? f.lon.doubleValue : Number(f.lon.integerValue));
+        const hasCoords = Number.isFinite(lat) && Number.isFinite(lon);
+        const expText = expDate ? expDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'Soon';
+        const updatedText = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
-        titleEl.textContent = label;
-        subEl.textContent = `Shared temporarily by ${owner}.`;
-        const meta = document.createElement('div');
-        meta.className = 'meta';
-        const expText = expDate ? expDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'soon';
-        meta.innerHTML = `<strong>Expires:</strong> ${expText}<br><strong>Status:</strong> Active snapshot (no history stored)`;
-        contentEl.appendChild(meta);
+        if (initial) {
+          badgeEl.innerHTML = '<span class="trip-dot live"></span> Live trip';
+          titleEl.textContent = label;
+          subEl.textContent = `Shared temporarily by ${owner}. Updates every 12 s while active.`;
+          contentEl.innerHTML = '';
 
-        if (Number.isFinite(lat) && Number.isFinite(lon)) {
-          const btn = document.createElement('a');
-          btn.className = 'btn';
-          btn.href = `https://www.google.com/maps?q=${encodeURIComponent(lat + ',' + lon)}`;
-          btn.target = '_blank';
-          btn.rel = 'noopener noreferrer';
-          btn.textContent = 'Open location in Google Maps';
-          contentEl.appendChild(btn);
+          if (hasCoords) {
+            const mapDiv = document.createElement('div');
+            mapDiv.id = 'trip-map';
+            mapDiv.setAttribute('aria-label', 'Live shared trip map');
+            contentEl.appendChild(mapDiv);
+          }
+
+          const meta = document.createElement('div');
+          meta.className = 'trip-meta';
+
+          const rowUpd = document.createElement('div');
+          const uLabel = document.createElement('span');
+          uLabel.textContent = 'Last checked';
+          updatedValEl = document.createElement('strong');
+          updatedValEl.textContent = updatedText;
+          rowUpd.append(uLabel, updatedValEl);
+
+          const rowExp = document.createElement('div');
+          const eLabel = document.createElement('span');
+          eLabel.textContent = 'Expires';
+          expValEl = document.createElement('strong');
+          expValEl.textContent = expText;
+          rowExp.append(eLabel, expValEl);
+
+          meta.append(rowUpd, rowExp);
+          contentEl.appendChild(meta);
+
+          const actions = document.createElement('div');
+          actions.className = 'trip-actions';
+          if (hasCoords) {
+            mapsBtn = document.createElement('a');
+            mapsBtn.className = 'btn';
+            mapsBtn.href = `https://www.google.com/maps?q=${encodeURIComponent(lat + ',' + lon)}`;
+            mapsBtn.target = '_blank';
+            mapsBtn.rel = 'noopener noreferrer';
+            mapsBtn.textContent = 'Open in Google Maps';
+            actions.appendChild(mapsBtn);
+          } else {
+            const note = document.createElement('p');
+            note.className = 'trip-sub';
+            note.textContent = 'Waiting for the first live location update…';
+            contentEl.appendChild(note);
+          }
+          const home = document.createElement('a');
+          home.className = 'trip-link';
+          home.href = '/';
+          home.textContent = 'About WithFam';
+          actions.appendChild(home);
+          contentEl.appendChild(actions);
+
+          if (hasCoords) {
+            // Wait briefly for deferred Mapbox GL JS script if needed
+            const tryMap = (tries = 0) => {
+              if (window.mapboxgl) initOrUpdateMap(lat, lon);
+              else if (tries < 20) setTimeout(() => tryMap(tries + 1), 150);
+            };
+            tryMap();
+          }
+          pollTimer = setInterval(() => loadTrip(false), 12000);
         } else {
-          const note = document.createElement('p');
-          note.className = 'sub';
-          note.textContent = 'No GPS snapshot was attached when this link was created.';
-          contentEl.appendChild(note);
+          if (updatedValEl) updatedValEl.textContent = updatedText;
+          if (expValEl) expValEl.textContent = expText;
+          if (hasCoords) {
+            initOrUpdateMap(lat, lon);
+            if (mapsBtn) mapsBtn.href = `https://www.google.com/maps?q=${encodeURIComponent(lat + ',' + lon)}`;
+          }
         }
       } catch (e) {
-        showError('Unable to load this link. Check your internet connection.');
+        if (initial) showUnavailable('Unable to connect', 'Check your internet connection and try again.');
       }
-    })();
-  </script>
-</body>
-</html>
+    }
+
+    if (!token) {
+      showUnavailable('Open a shared trip link', 'Paste or tap the full trip link sent to you from WithFam to follow it live here.');
+      return;
+    }
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(token)) {
+      showUnavailable('Link unavailable', 'This link looks incomplete. Ask the sender for a fresh WithFam trip link.');
+      return;
+    }
+    loadTrip(true);
+  })();
+</script>
+</body></html>

@@ -70,23 +70,9 @@ internal fun RideCheckScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .navigationBarsPadding(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onClose) {
-                    Icon(Iconsax.Outline.ArrowLeft2, "Back", Modifier.size(24.dp), tint = colors.onSurface)
-                }
-                Text(
-                    "Crash detection",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onSurface,
-                )
+            FamPageBar("Crash detection", onClose) {
                 IconButton(onClick = onRideSettings) {
-                    Icon(Iconsax.Outline.Setting2, "Crash detection settings", Modifier.size(22.dp), tint = colors.onSurface)
+                    Icon(Iconsax.Outline.Setting2, "Crash detection settings", Modifier.size(22.dp))
                 }
             }
 
@@ -212,29 +198,50 @@ internal fun RideCheckScreen(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.onSurface,
                                 )
-                                Box {
-                                    OutlinedButton(onClick = { picking = true }, shape = CircleShape) {
-                                        Text("Change ride type", color = colors.onSurface)
-                                    }
-                                    DropdownMenu(expanded = picking, onDismissRequest = { picking = false }) {
-                                        for (option in listOf(
-                                            "Use estimate",
-                                            "Walk",
-                                            "Bicycle",
-                                            "Scooter or motorcycle",
-                                            "Auto-rickshaw",
-                                            "Car",
-                                            "Bus",
-                                            "Train or metro",
-                                            "Other",
-                                        )) {
-                                            DropdownMenuItem(
-                                                text = { Text(option) },
-                                                onClick = {
-                                                    ride?.choose(option.takeUnless { it == "Use estimate" })
-                                                    picking = false
-                                                },
-                                            )
+                                OutlinedButton(onClick = { picking = true }, shape = CircleShape) {
+                                    Text("Change ride type", color = colors.onSurface)
+                                }
+                                if (picking) {
+                                    val rideModes = listOf(
+                                        "Use estimate",
+                                        "Walk",
+                                        "Bicycle",
+                                        "Scooter or motorcycle",
+                                        "Auto-rickshaw",
+                                        "Car",
+                                        "Bus",
+                                        "Train or metro",
+                                        "Other",
+                                    )
+                                    FamModalSheet(
+                                        title = "Change ride type",
+                                        subtitle = "Your choice never changes alerts.",
+                                        onDismissRequest = { picking = false },
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(22.dp),
+                                            color = WithFamTheme.colors.cardSurface,
+                                        ) {
+                                            Column(Modifier.fillMaxWidth()) {
+                                                rideModes.forEachIndexed { idx, option ->
+                                                    if (idx > 0) {
+                                                        HorizontalDivider(
+                                                            Modifier.padding(start = 14.dp),
+                                                            thickness = 0.5.dp,
+                                                            color = colors.outlineVariant.copy(alpha = 0.5f),
+                                                        )
+                                                    }
+                                                    val isSelected = if (option == "Use estimate") state.chosenMode == null else state.chosenMode == option
+                                                    SheetOptionRow(
+                                                        title = option,
+                                                        selected = isSelected,
+                                                        onClick = {
+                                                            ride?.choose(option.takeUnless { it == "Use estimate" })
+                                                            picking = false
+                                                        },
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

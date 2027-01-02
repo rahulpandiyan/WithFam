@@ -96,28 +96,12 @@ internal fun AccountFlow(m: FamilyModel) {
                     modifier = Modifier
                         .fillMaxSize()
                         .then(
-                            if (welcomeDark) {
-                                Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                                    .clip(RoundedCornerShape(28.dp))
-                            } else Modifier
+                            Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(32.dp))
                         ),
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.Center,
                 )
-                // Soft blend at the bottom edge into the crisp white surface.
-                if (!welcomeDark) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .height(36.dp)
-                            .background(
-                                androidx.compose.ui.graphics.Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, bg),
-                                ),
-                            ),
-                    )
-                }
             }
 
             Column(
@@ -129,7 +113,7 @@ internal fun AccountFlow(m: FamilyModel) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    "Your family,\none live map.",
+                    "One map for\nyour people.",
                     style = MaterialTheme.typography.displaySmall.copy(
                         fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
                         fontSize = 34.sp,
@@ -141,7 +125,7 @@ internal fun AccountFlow(m: FamilyModel) {
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "See who’s home, get arrival alerts and reach your family with SOS.",
+                    "See who’s on the way, know when they arrive and send an SOS if you need help.",
                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
                     color = colors.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -204,12 +188,12 @@ internal fun AccountFlow(m: FamilyModel) {
                 return@Column
             }
             val reset = stage == Stage.Reset
-            Text(when {
+            FamTitle(when {
                 stage == Stage.Path -> "Set up your circle"
                 reset -> "Reset your password"
                 signup -> "Create your account"
                 else -> "Welcome back"
-            },Modifier.fillMaxWidth(),style=MaterialTheme.typography.headlineMedium)
+            },Modifier.fillMaxWidth())
             if (stage == Stage.Path) {
                 Text("Start a private family map or join one with an invitation code.",color=colors.onSurfaceVariant)
                 listOf(false,true).forEach { invited ->

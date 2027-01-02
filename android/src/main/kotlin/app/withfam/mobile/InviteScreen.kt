@@ -114,23 +114,7 @@ internal fun InviteScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .navigationBarsPadding(),
         ) {
-            // Clean header bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = ::goBack) {
-                    Icon(Iconsax.Outline.ArrowLeft2, "Back", Modifier.size(24.dp), tint = colors.onSurface)
-                }
-                Text(
-                    if (step == InviteStep.Who) "Invite family" else "Share invitation",
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onSurface,
-                )
-            }
+            FamPageBar(if (step == InviteStep.Who) "Invite family" else "Share invitation", ::goBack)
 
             AnimatedContent(
                 targetState = step,

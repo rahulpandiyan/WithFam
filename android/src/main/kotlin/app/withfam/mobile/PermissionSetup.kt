@@ -112,6 +112,7 @@ internal fun SequentialPermissionSheet(
     }
 
     ModalBottomSheet(
+        dragHandle = { FamSheetHandle() },
         onDismissRequest = onSkip,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.surface,
@@ -285,6 +286,9 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
     val deviceOn=remember(refresh) { isDeviceLocationEnabled(context) }
     val precise=remember(refresh) { granted(ACCESS_FINE_LOCATION) }
     val approximate=remember(refresh) { granted(ACCESS_COARSE_LOCATION) }
+    val restricted = remember(refresh) {
+        sdk >= 28 && context.getSystemService(android.app.ActivityManager::class.java).isBackgroundRestricted
+    }
     val states=remember(refresh) {
         mapOf(AccessStep.Location to precise,
             AccessStep.Background to (precise && backgroundAllowed(context)),
@@ -335,7 +339,7 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
                 }
             }
             Spacer(Modifier.height(6.dp))
-            Text(if(firstRun) "Choose what to allow" else "App permissions",style=MaterialTheme.typography.headlineMedium)
+            FamTitle(if(firstRun) "Choose what to allow" else "App permissions")
             Spacer(Modifier.height(6.dp))
             if(firstRun || sharing) Text(when {
                 sharing -> "Precise location and notifications are required for sharing with your circle."
@@ -368,11 +372,15 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
                     }
                     AccessStep.Alerts -> "Notifications" to "Get SOS, arrival and low battery alerts from your circle."
                     AccessStep.Motion -> "Physical activity" to "Recognize trips and save battery when you’re still."
-                    AccessStep.Battery -> "Battery settings" to if (enabled)
-                        "WithFam can run in the background without battery optimization."
-                        else "Optional. If updates arrive late, allow background use. This may use more battery."
+                    AccessStep.Battery -> "Battery settings" to when {
+                        restricted -> "Android is limiting updates when the screen is off. Allow background use in Battery settings."
+                        enabled -> "WithFam can run in the background without battery optimization."
+                        else -> "Optional. If updates arrive late, allow background use. This may use more battery."
+                    }
                 }
-                AccessRow(step.art(),title,why,when {
+                if (step == AccessStep.Battery && restricted) {
+                    AccessRow(step.art(), title, why, "Manage", false, false) { manageBattery() }
+                } else AccessRow(step.art(),title,why,when {
                     blocked -> "Later"
                     route==AccessDestination.DeviceLocation -> "Turn on"
                     enabled -> if(step==AccessStep.Battery) "Unrestricted" else "On"
@@ -383,6 +391,7 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
                 }
                 if(guide==step) {
                     ModalBottomSheet(
+                        dragHandle = { FamSheetHandle() },
                         onDismissRequest={guide=null},
                         sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true),
                         containerColor=colors.surface,
@@ -395,7 +404,7 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
                             Image(painterResource(step.art()),null,Modifier.fillMaxWidth().height(174.dp)
                                 .background(androidx.compose.ui.graphics.Color(0xFFFFF2EC),MaterialTheme.shapes.large)
                                 .padding(12.dp))
-                            Text(title,Modifier.fillMaxWidth(),style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                            FamTitle(title, Modifier.fillMaxWidth())
                             Text(route.instructions(step,why),Modifier.fillMaxWidth(),
                                 style=MaterialTheme.typography.bodyLarge,color=colors.onSurfaceVariant)
                             Primary(route.label(),true) {
@@ -446,6 +455,7 @@ internal fun PermissionSetup(firstRun:Boolean = false, sharing:Boolean = false, 
                 }
                 if(step!=steps.last()) HorizontalDivider(color=colors.outlineVariant.copy(alpha=.55f))
             }
+            if (!firstRun && !sharing) AutoStartHelp()
             if(firstRun) Text("Change these later in Settings → App permissions.",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
         }
     }
@@ -471,5 +481,35 @@ private fun AccessRow(art:Int,title:String,why:String,action:String,enabled:Bool
                     color=if(enabled || blocked) colors.onSurface else Ink)
             }
         }
+    }
+}
+
+
+@Composable
+private fun AutoStartHelp() {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val brand = android.os.Build.BRAND.lowercase()
+    val vendor = android.os.Build.MANUFACTURER.lowercase()
+    val redmi = vendor == "xiaomi" || brand in setOf("xiaomi", "redmi", "poco")
+    val vivo = vendor == "vivo" || brand in setOf("vivo", "iqoo")
+    fun open(vararg intents: Intent) {
+        for (intent in intents.toList() + Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + context.packageName))) {
+            if (runCatching { context.startActivity(intent) }.isSuccess) return
+        }
+        android.widget.Toast.makeText(context, "Open Settings on your phone", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    if (redmi || vivo) {
+        FamTitle("Allow automatic startup", compact = true)
+        Text(if (redmi) "In Background autostart, allow WithFam. Under Battery saver, choose No restrictions."
+            else "In iManager, allow WithFam to start automatically and run in the background.",
+            style = MaterialTheme.typography.bodyMedium)
+        ClayOutlineButton(label = "Find autostart settings", modifier = Modifier.fillMaxWidth(), onClick = {
+            if (redmi) open(Intent().setClassName("com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"))
+            else open(Intent().setClassName("com.vivo.permissionmanager",
+                "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+                Intent().setClassName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"))
+        })
     }
 }

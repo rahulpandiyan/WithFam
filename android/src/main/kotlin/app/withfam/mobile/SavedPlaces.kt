@@ -101,7 +101,7 @@ fun SavedPlacesCard(
     var adding by rememberSaveable { mutableStateOf(false) }
     var removal by remember { mutableStateOf<CirclePlace?>(null) }
     removal?.let { target ->
-        AlertDialog(onDismissRequest={removal=null},
+        FamDialog(onDismissRequest={removal=null},
             title={Text("Remove " + target.label + "?")},
             text={Text("This removes the place for everyone in your circle.")},
             confirmButton={TextButton({removal=null; m.deletePlace(target.id)}) {Text("Remove",color=MaterialTheme.colorScheme.error)}},

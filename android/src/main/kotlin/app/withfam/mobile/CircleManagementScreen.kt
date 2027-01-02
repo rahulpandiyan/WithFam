@@ -75,44 +75,11 @@ internal fun CircleManagementScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .navigationBarsPadding(),
         ) {
-            // Apple HIG top bar
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Surface(
-                    onClick = onClose,
-                    shape = CircleShape,
-                    color = Color.Transparent,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        SmallCanvasIcon("back", colors.onSurface)
-                    }
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "Manage circle",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        "${f.name ?: "My circle"} · $totalMembers ${if (totalMembers == 1) "member" else "members"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            FamPageBar("Manage circle", onClose,
+                subtitle = "${f.name ?: "My circle"} · $totalMembers ${if (totalMembers == 1) "member" else "members"}")
 
             Column(
                 Modifier
@@ -460,7 +427,7 @@ internal fun CircleManagementScreen(
     }
 
     if (showRenameDialog) {
-        AlertDialog(
+        FamDialog(
             onDismissRequest = { showRenameDialog = false },
             title = { Text("Rename circle") },
             text = {
@@ -497,12 +464,13 @@ internal fun CircleManagementScreen(
     managingMember?.let { selected ->
         val latest = f.people.find { it.id == selected.id } ?: selected
         ModalBottomSheet(
+            dragHandle = { FamSheetHandle() },
             onDismissRequest = { managingMember = null },
             containerColor = colors.surface,
         ) {
             Column(
                 Modifier
-                    .fillMaxWidth()
+                    .fillMaxWidth().verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp),
@@ -607,7 +575,7 @@ internal fun CircleManagementScreen(
     }
 
     confirmTransfer?.let { target ->
-        AlertDialog(
+        FamDialog(
             onDismissRequest = { confirmTransfer = null },
             title = { Text("Transfer admin to ${target.name}?") },
             text = {
@@ -632,7 +600,7 @@ internal fun CircleManagementScreen(
     }
 
     confirmRemove?.let { target ->
-        AlertDialog(
+        FamDialog(
             onDismissRequest = { confirmRemove = null },
             title = { Text("Remove ${target.name}?") },
             text = {
@@ -658,7 +626,7 @@ internal fun CircleManagementScreen(
 
     if (showLeaveDialog) {
         val mustTransfer = isAdmin && f.people.isNotEmpty()
-        AlertDialog(
+        FamDialog(
             onDismissRequest = { showLeaveDialog = false },
             title = {
                 Text(

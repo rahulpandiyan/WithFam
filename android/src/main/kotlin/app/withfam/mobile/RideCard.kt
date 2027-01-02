@@ -32,26 +32,63 @@ fun RideCard(m: FamilyModel) {
         while(state.active) { now=SystemClock.elapsedRealtime(); delay(1000) }
     }
     val colors=MaterialTheme.colorScheme
-    if(dialog && family!=null && ride!=null) {
-        AlertDialog(onDismissRequest={dialog=false},title={Text("Start this ride check?")},
-            text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                Text("For up to two hours, WithFam uses motion sensors and GPS while sharing. It can miss crashes or mistake a phone drop for an impact. Monitoring uses extra battery.")
-                Text("Motion readings stay on this phone. Stop anytime. Your regular location sharing settings stay the same.")
-                Row {
-                    Checkbox(saveSummary,{saveSummary=it})
-                    Text("Keep the last ride summary encrypted on this phone. Includes your chosen ride type, peak speed and signal gaps, without a route.")
-                }
-                if (peers.isNotEmpty()) {
-                    Row {
-                        Checkbox(automatic,{automatic=it})
-                        Text("Ask my whole circle to call if I don’t answer in 60 seconds",fontWeight=FontWeight.Bold)
+    if (dialog && family != null && ride != null) {
+        FamModalSheet(
+            title = "Start this ride check?",
+            subtitle = "Uses motion sensors and GPS for up to two hours while sharing.",
+            onDismissRequest = { dialog = false },
+        ) {
+            Text(
+                "It can miss crashes or mistake a phone drop for an impact. Motion readings stay on this phone, and your regular location sharing settings stay the same.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = app.withfam.mobile.ui.WithFamTheme.colors.cardSurface,
+            ) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                    ) {
+                        Checkbox(saveSummary, { saveSummary = it })
+                        Text(
+                            "Keep the last ride summary encrypted on this phone (mode, peak speed, signal gaps — no route).",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
                     }
-                    if(automatic) Text("Real alert to "+peers.joinToString { it.name }+". This works separately from SOS practice. No coordinates are attached. No emergency services are called.")
+                    if (peers.isNotEmpty()) {
+                        HorizontalDivider(Modifier.padding(start = 16.dp), thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.5f))
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                        ) {
+                            Checkbox(automatic, { automatic = it })
+                            Text(
+                                "Ask my whole circle to call if I don’t answer in 60 seconds",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
                 }
-            }},
-            confirmButton={TextButton(onClick={dialog=false;ride.start(family,automatic,saveSummary)},enabled=!automatic || peers.isNotEmpty()){
-                Text(if(automatic) "Start with circle alerts" else "Check on this phone only")
-            }},dismissButton={TextButton({dialog=false}){Text("Cancel")}})
+            }
+            if (automatic && peers.isNotEmpty()) {
+                Text(
+                    "Real alert to ${peers.joinToString { it.name }}. No coordinates are attached and no emergency services are called.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            ClayButton(
+                label = if (automatic) "Start with circle alerts" else "Check on this phone only",
+                enabled = !automatic || peers.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth(),
+                height = 50.dp,
+                onClick = { dialog = false; ride.start(family, automatic, saveSummary) },
+            )
+        }
     }
     ModernCard(
         containerColor = if (state.deadline > 0) colors.errorContainer else app.withfam.mobile.ui.WithFamTheme.colors.cardSurface,
@@ -74,14 +111,34 @@ fun RideCard(m: FamilyModel) {
                     Text(if(state.automatic) "Circle alerts on" else "Local checks only",fontWeight=FontWeight.Bold)
                     Text("${((state.ends-now+59999)/60000).coerceIn(0,120)} min left · ${state.samples} speed readings · Peak ${state.peak} km/h", style = MaterialTheme.typography.bodySmall)
                     Text(state.chosenMode?.let { "Selected for this ride · $it" } ?: state.mode?.let { "Motion estimate · $it" } ?: "Travel mode uncertain", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    Box {
-                        TextButton({picking=true}) {Text("Correct ride type")}
-                        DropdownMenu(expanded=picking,onDismissRequest={picking=false}) {
-                            for(option in listOf("Use estimate","Walk","Bicycle","Scooter or motorcycle","Auto-rickshaw","Car","Bus","Train or metro","Other")) {
-                                DropdownMenuItem(text={Text(option)},onClick={
-                                    ride?.choose(option.takeUnless { it=="Use estimate" })
-                                    picking=false
-                                })
+                    TextButton({ picking = true }) { Text("Correct ride type") }
+                    if (picking) {
+                        val rideModes = listOf("Use estimate", "Walk", "Bicycle", "Scooter or motorcycle", "Auto-rickshaw", "Car", "Bus", "Train or metro", "Other")
+                        FamModalSheet(
+                            title = "Correct ride type",
+                            subtitle = "Your choice never changes alerts.",
+                            onDismissRequest = { picking = false },
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = app.withfam.mobile.ui.WithFamTheme.colors.cardSurface,
+                            ) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    rideModes.forEachIndexed { idx, option ->
+                                        if (idx > 0) {
+                                            HorizontalDivider(Modifier.padding(start = 14.dp), thickness = 0.5.dp, color = colors.outlineVariant.copy(alpha = 0.5f))
+                                        }
+                                        val isSelected = if (option == "Use estimate") state.chosenMode == null else state.chosenMode == option
+                                        SheetOptionRow(
+                                            title = option,
+                                            selected = isSelected,
+                                            onClick = {
+                                                ride?.choose(option.takeUnless { it == "Use estimate" })
+                                                picking = false
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

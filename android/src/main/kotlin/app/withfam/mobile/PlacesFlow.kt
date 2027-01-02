@@ -234,7 +234,7 @@ private fun PlacesListScreen(
     var pendingRemoval by remember { mutableStateOf<CirclePlace?>(null) }
 
     pendingRemoval?.let { target ->
-        AlertDialog(
+        FamDialog(
             onDismissRequest = { pendingRemoval = null },
             title = { Text("Remove ${target.label}?") },
             text = { Text("This removes the saved place for everyone in your circle.") },
@@ -254,27 +254,8 @@ private fun PlacesListScreen(
     Scaffold(
         containerColor = colors.surface,
         topBar = {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Iconsax.Outline.ArrowLeft2, "Back", tint = colors.onSurface, modifier = Modifier.size(22.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("Saved places", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (hasCircle) "${m.family?.name ?: "Circle"} · ${places.size} of 20 saved"
-                        else "Join a circle to share places",
-                        fontSize = 14.sp,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-            }
+            FamPageBar("Saved places", onBack, modifier = Modifier.statusBarsPadding(),
+                subtitle = if (hasCircle) "${m.family?.name ?: "Circle"} · ${places.size} of 20 saved" else "Join a circle to share places")
         },
         bottomBar = {
             if (hasCircle && places.size < 20) {
@@ -288,7 +269,8 @@ private fun PlacesListScreen(
                             .navigationBarsPadding()
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                     ) {
-                        Primary("Add a place", true, onAddPlace)
+                        ClayButton(label = "Add a place", modifier = Modifier.fillMaxWidth(),
+                            leadingIcon = { Icon(Iconsax.Outline.Add, null, Modifier.size(22.dp)) }, onClick = onAddPlace)
                     }
                 }
             }
@@ -297,7 +279,7 @@ private fun PlacesListScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(inset)
+                .padding(inset).consumeWindowInsets(inset).imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -437,25 +419,14 @@ private fun AddPlaceScreen(
     Scaffold(
         containerColor = colors.surface,
         topBar = {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Iconsax.Outline.ArrowLeft2, "Back", tint = colors.onSurface, modifier = Modifier.size(22.dp))
-                }
-                Text("Add a place", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            }
+            FamPageBar("Add a place", onBack, modifier = Modifier.statusBarsPadding(),
+                subtitle = null)
         },
     ) { inset ->
         Column(
             Modifier
                 .fillMaxSize()
-                .padding(inset)
+                .padding(inset).consumeWindowInsets(inset).imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),

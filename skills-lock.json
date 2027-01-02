@@ -1,5 +1,40 @@
 {
   "skills": {
+    "compose-animations": {
+      "commit": "5a99f9e086b7cbef7d3dc09eed52c8ab48c8f697",
+      "computedHash": "1704cbb73c1b0794c121b62940d31856aef968f8fe40579a7651d45726d59642",
+      "skillPath": "skills/compose-animations/SKILL.md",
+      "source": "chrisbanes/skills",
+      "sourceType": "github"
+    },
+    "compose-component-design": {
+      "commit": "5a99f9e086b7cbef7d3dc09eed52c8ab48c8f697",
+      "computedHash": "7ae64d7e303c944260703b31c2794191f67c1f29ff8162f7ca01fa4f2e05dbb6",
+      "skillPath": "skills/compose-component-design/SKILL.md",
+      "source": "chrisbanes/skills",
+      "sourceType": "github"
+    },
+    "compose-performance": {
+      "commit": "5a99f9e086b7cbef7d3dc09eed52c8ab48c8f697",
+      "computedHash": "7a4498e6290c622c33dfe754ed5d7ece742a56e40a521e405405c76134e68a84",
+      "skillPath": "skills/compose-performance/SKILL.md",
+      "source": "chrisbanes/skills",
+      "sourceType": "github"
+    },
+    "compose-state-and-effects": {
+      "commit": "5a99f9e086b7cbef7d3dc09eed52c8ab48c8f697",
+      "computedHash": "a48a45e22b24f69ba889bbe897c2a7c62c9037a75e9b88fede629abdb8b1d64f",
+      "skillPath": "skills/compose-state-and-effects/SKILL.md",
+      "source": "chrisbanes/skills",
+      "sourceType": "github"
+    },
+    "compose-ui-testing-patterns": {
+      "commit": "5a99f9e086b7cbef7d3dc09eed52c8ab48c8f697",
+      "computedHash": "80ad539d597a53892f920f4b961548b55328a368f9139d3b0ba2fe7c995b8b92",
+      "skillPath": "skills/compose-ui-testing-patterns/SKILL.md",
+      "source": "chrisbanes/skills",
+      "sourceType": "github"
+    },
     "find-skills": {
       "commit": "cf40f6eb937e8ec9212250622e95d59b276f6802",
       "computedHash": "049631f8f56e3cab50f24a50e0f05aaa2ba8f0181e68e15b4566dad0e5c03883",

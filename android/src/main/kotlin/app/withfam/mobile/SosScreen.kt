@@ -404,7 +404,7 @@ fun SosScreen(
                 )
                 if (showPinCancelDialog) {
                     var pinDraft by remember { mutableStateOf("") }
-                    AlertDialog(
+                    FamDialog(
                         onDismissRequest = { showPinCancelDialog = false },
                         title = { Text("Enter 4-digit PIN") },
                         text = {

@@ -43,9 +43,9 @@ internal fun PageIntro(title: String, caption: String, icon: Int, openSettings: 
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Image(painterResource(icon), null, Modifier.size(48.dp))
+        FamMedallion(Modifier.size(52.dp)) { Image(painterResource(icon), null, Modifier.size(40.dp)) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium)
+            FamTitle(title)
             if (caption.isNotBlank()) Text(caption, style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -77,7 +77,7 @@ internal fun placeArt(label: String): Int {
  * Raised white glass thumb follows your finger continuously when dragged and springs smoothly on tap.
  */
 @Composable
-internal fun CircleTabs(labels: List<String>, selected: Int, select: (Int) -> Unit) {
+internal fun CircleTabs(labels: List<String>, selected: Int, branded: Boolean = false, select: (Int) -> Unit) {
     val dark = WithFamTheme.isDark
     val colors = MaterialTheme.colorScheme
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -166,14 +166,14 @@ internal fun CircleTabs(labels: List<String>, selected: Int, select: (Int) -> Un
         Surface(
             modifier = Modifier.offset(x = segWidth * thumbIndex.value).width(segWidth).fillMaxHeight(),
             shape = RoundedCornerShape(12.dp),
-            color = if (dark) colors.surfaceContainerHighest else Color.White,
+            color = if (branded) colors.primary else if (dark) colors.surfaceContainerHighest else Color.White,
             shadowElevation = 1.dp,
         ) {}
 
         Row(Modifier.fillMaxSize()) {
             labels.forEachIndexed { i, label ->
                 val active = i == activeIdx
-                val tint = if (active) colors.onSurface else colors.onSurfaceVariant
+                val tint = if (active && branded) colors.onPrimary else if (active) colors.onSurface else colors.onSurfaceVariant
                 Box(
                     Modifier
                         .weight(1f)

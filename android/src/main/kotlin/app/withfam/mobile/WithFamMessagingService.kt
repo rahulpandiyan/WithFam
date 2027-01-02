@@ -352,7 +352,7 @@ object WithFamNotifications {
         val channel = channelForType(type)
         val targetTab = when (type) {
             "RIDE_CHECK", "RIDE_REPLY", "SOS", "DAILY_OK" -> "safety"
-            "ARRIVED", "DEPARTED", "BATTERY_LOW", "BATTERY_CRITICAL", "CIRCLE_MSG" -> "map"
+            "ARRIVED", "DEPARTED", "BATTERY_LOW", "BATTERY_CRITICAL", "CIRCLE_MSG", "EXPECTED_ARRIVAL" -> "map"
             else -> "journeys"
         }
         val launchIntent = Intent(context, MainActivity::class.java).apply {

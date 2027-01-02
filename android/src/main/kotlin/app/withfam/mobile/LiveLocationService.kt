@@ -497,6 +497,7 @@ class LiveLocationService : Service(), LocationListener {
     private var pauseUntilStop=false
     private var retryTripAt=0L
     private var sentTravel: Travel?=null
+    private var lastGuestPushMs: Long = 0L
 
     private fun currentSavedPlaceLabel(): String? = lastFix?.let { fix ->
         arrivalEngines.values.firstOrNull { it.presence == PlacePresence.INSIDE }?.place?.label
@@ -917,6 +918,18 @@ class LiveLocationService : Service(), LocationListener {
                     sentTravel=sharedTravel
                     sent = point
                     update("Sharing active")
+                    // FR-34: Stream live coordinates to any active, non-expired Guest Trip Link (max once per 15 s).
+                    val activeGuest = GuestTripLinkStore.load(this@LiveLocationService)
+                        ?.takeUnless { it.isExpired() }
+                    val nowMs = System.currentTimeMillis()
+                    if (activeGuest != null && nowMs - lastGuestPushMs >= 15_000L) {
+                        lastGuestPushMs = nowMs
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                api.updateGuestTripLinkLocation(activeGuest.token, point.latitude, point.longitude)
+                            }
+                        }
+                    }
                 }
             } catch (_: IOException) { update("Update unconfirmed · retrying") }
             finally { uploading = false }

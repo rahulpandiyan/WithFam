@@ -175,9 +175,8 @@ internal fun RouteTrafficCard(
     val mins = max(1, (estimate.trafficDurationSec / 60.0).roundToInt())
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(22.dp),
+        color = WithFamTheme.colors.cardSurface,
     ) {
         Column(
             modifier = Modifier.padding(14.dp),

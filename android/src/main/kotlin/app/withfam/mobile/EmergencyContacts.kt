@@ -142,7 +142,7 @@ fun EmergencyContacts(circle:List<Person>) {
         var phone by remember(old) { mutableStateOf(old.phone) }
         val valid = internationalNumber(phone)
         val duplicate = contacts.any { it != old && it.phone == valid }
-        AlertDialog(
+        FamDialog(
             onDismissRequest = { editor = null },
             title = { Text("Emergency contact") },
             text = {
@@ -175,7 +175,7 @@ fun EmergencyContacts(circle:List<Person>) {
     }
 
     removing?.let { contact ->
-        AlertDialog(
+        FamDialog(
             onDismissRequest = { removing = null },
             title = { Text("Remove ${contact.name}?") },
             confirmButton = {
@@ -188,11 +188,11 @@ fun EmergencyContacts(circle:List<Person>) {
     }
 
     if(circle.isNotEmpty()) {
-        Text("SOS recipients",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+        FamTitle("SOS recipients", compact = true)
         Text("These circle members receive SOS alerts in WithFam.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
         circle.forEach { ContactLine(it) }
     }
-    Text("Saved on this phone",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+    FamTitle("Saved on this phone", compact = true)
     Text("Call or message up to five contacts yourself. They won’t receive automatic SOS alerts unless they join your circle.",
         style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
     if(contacts.size<5) {

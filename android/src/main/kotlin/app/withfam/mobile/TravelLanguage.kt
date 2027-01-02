@@ -1,5 +1,6 @@
 package app.withfam.mobile
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +21,7 @@ Highway tow|ಹೆದ್ದಾರಿ ನೆರವು|हाईवे सहा�
 Rides|ಪ್ರಯಾಣಗಳು|यात्राएँ|பயணங்கள்|ప్రయాణాలు
 Total km|ಒಟ್ಟು ಕಿ.ಮೀ.|कुल किमी|மொத்த கி.மீ.|మొత్తం కి.మీ.
 Today|ಇಂದು|आज|இன்று|ఈరోజు
+Edit profile|ಪ್ರೊಫೈಲ್ ಸಂಪಾದಿಸಿ|प्रोफ़ाइल बदलें|சுயவிவரத்தைத் திருத்து|ప్రొఫైల్ సవరించండి
 Personal details|ವೈಯಕ್ತಿಕ ವಿವರಗಳು|व्यक्तिगत जानकारी|தனிப்பட்ட விவரங்கள்|వ్యక్తిగత వివరాలు
 Edit personal details|ವಿವರಗಳನ್ನು ಬದಲಿಸಿ|जानकारी बदलें|விவரங்களைத் திருத்து|వివరాలు మార్చండి
 Appearance|ವಿನ್ಯಾಸ|दिखावट|தோற்றம்|రూపం
@@ -35,6 +37,7 @@ Driving|ಪ್ರಯಾಣ|सफ़र|பயணம்|ప్రయాణం
 Safety|ಸುರಕ್ಷತೆ|सुरक्षा|பாதுகாப்பு|భద్రత
 Family|ಕುಟುಂಬ|परिवार|குடும்பம்|కుటుంబం
 Settings|ಸೆಟ್ಟಿಂಗ್‌ಗಳು|सेटिंग्स|அமைப்புகள்|సెట్టింగ్‌లు
+Preferences|ಆದ್ಯತೆಗಳು|प्राथमिकताएँ|விருப்பங்கள்|ప్రాధాన్యతలు
 Language|ಭಾಷೆ|भाषा|மொழி|భాష
 Your circle|ನಿಮ್ಮ ಗುಂಪು|आपका समूह|உங்கள் குழு|మీ సమూహం
 This phone|ಈ ಫೋನ್|यह फ़ोन|இந்த ஃபோன்|ఈ ఫోన్
@@ -68,6 +71,7 @@ Cycling|ಸೈಕಲ್|साइकिल|மிதிவண்டி|సైక
 Walking|ನಡಿಗೆ|पैदल|நடை|నడక
 Daily check-in|ದೈನಂದಿನ ಪರಿಶೀಲನೆ|दैनिक चेक-इन|தினசரி சரிபார்ப்பு|రోజువారీ తనిఖీ
 Checked in today|ಇಂದು ಪರಿಶೀಲಿಸಲಾಗಿದೆ|आज चेक-इन हो गया|இன்று சரிபார்க்கப்பட்டது|ఈరోజు తనిఖీ పూర్తయింది
+Send check-in|ಕ್ಷೇಮ ಸಂದೇಶ ಕಳುಹಿಸಿ|चेक-इन भेजें|நலச் செய்தி அனுப்பு|క్షేమ సందేశం పంపండి
 Good morning · I’m OK|ಶುಭೋದಯ · ನಾನು ಚೆನ್ನಾಗಿದ್ದೇನೆ|सुप्रभात · मैं ठीक हूँ|காலை வணக்கம் · நான் நலமாக உள்ளேன்|శుభోదయం · నేను బాగున్నాను
 Let your circle know you’re doing well today.|ಇಂದು ನೀವು ಚೆನ್ನಾಗಿದ್ದೀರಿ ಎಂದು ನಿಮ್ಮ ಗುಂಪಿಗೆ ತಿಳಿಸಿ.|अपने समूह को बताएँ कि आप आज ठीक हैं।|இன்று நீங்கள் நலமாக உள்ளீர்கள் என்பதைக் குழுவுக்குத் தெரிவிக்கவும்.|ఈరోజు మీరు బాగున్నారని మీ సమూహానికి తెలియజేయండి.
 Privacy & safety|ಗೌಪ್ಯತೆ ಮತ್ತು ಸುರಕ್ಷತೆ|गोपनीयता और सुरक्षा|தனியுரிமை மற்றும் பாதுகாப்பு|గోప్యత మరియు భద్రత
@@ -75,7 +79,7 @@ Places only (no live pin)|ಸ್ಥಳಗಳು ಮಾತ್ರ (ಲೈವ್ �
 Send saved-place arrivals only without live coordinates.|ಲೈವ್ ಸ್ಥಳವಿಲ್ಲದೆ ಉಳಿಸಿದ ಸ್ಥಳದ ಆಗಮನ ಮಾತ್ರ ಕಳುಹಿಸಿ.|लाइव लोकेशन के बिना केवल सहेजी गई जगह के आगमन भेजें।|நேரலை இருப்பிடம் இல்லாமல் சேமித்த இட வருகை மட்டும் அனுப்பவும்.|లైవ్ లొకేషన్ లేకుండా సేవ్ చేసిన స్థల రాక మాత్రమే పంపండి.
 Places only mode active — live pin uploads are paused.|ಸ್ಥಳಗಳು ಮಾತ್ರ ಮೋಡ್ ಚಾಲನೆಯಲ್ಲಿದೆ — ಲೈವ್ ಪಿನ್ ನಿಲ್ಲಿಸಲಾಗಿದೆ.|केवल स्थान मोड चालू है — लाइव पिन रुका हुआ है।|இடங்கள் மட்டும் முறை செயலில் உள்ளது — நேரலை பின் நிறுத்தப்பட்டுள்ளது.|స్థలాలు మాత్రమే మోడ్ ఆన్‌లో ఉంది — లైవ్ పిన్ ఆపబడింది.
 Senior daily check-in|ಹಿರಿಯರ ದೈನಂದಿನ ಪರಿಶೀಲನೆ|वरिष्ठ दैनिक चेक-इन|மூத்தோர் தினசரி சரிபார்ப்பு|పెద్దల రోజువారీ తనిఖీ
-Show a larger daily I’m OK button on Safety.|ಸುರಕ್ಷತೆ ಪುಟದಲ್ಲಿ ದೊಡ್ಡ ‘ನಾನು ಚೆನ್ನಾಗಿದ್ದೇನೆ’ ಬಟನ್ ತೋರಿಸಿ.|सुरक्षा पर बड़ा ‘मैं ठीक हूँ’ बटन दिखाएँ।|பாதுகாப்பில் பெரிய ‘நான் நலம்’ பொத்தானைக் காட்டு.|భద్రతలో పెద్ద ‘నేను బాగున్నాను’ బటన్ చూపించు.
+Show a larger check-in button on Safety.|ಸುರಕ್ಷತೆ ಪುಟದಲ್ಲಿ ದೊಡ್ಡ ‘ನಾನು ಚೆನ್ನಾಗಿದ್ದೇನೆ’ ಬಟನ್ ತೋರಿಸಿ.|सुरक्षा पर बड़ा ‘मैं ठीक हूँ’ बटन दिखाएँ।|பாதுகாப்பில் பெரிய ‘நான் நலம்’ பொத்தானைக் காட்டு.|భద్రతలో పెద్ద ‘నేను బాగున్నాను’ బటన్ చూపించు.
 Safety reset|ಸುರಕ್ಷತಾ ಮರುಹೊಂದಿಕೆ|सुरक्षा रीसेट|பாதுகாப்பு மீட்டமைப்பு|భద్రతా రీసెట్
 Pause new invites|ಹೊಸ ಆಹ್ವಾನಗಳನ್ನು ನಿಲ್ಲಿಸಿ|नए आमंत्रण रोकें|புதிய அழைப்புகளை நிறுத்து|కొత్త ఆహ్వానాలను ఆపు
 Invite family|ಕುಟುಂಬವನ್ನು ಆಹ್ವಾನಿಸಿ|परिवार को आमंत्रित करें|குடும்பத்தை அழை|కుటుంబాన్ని ఆహ్వానించు
@@ -100,28 +104,59 @@ internal fun TravelPreferences() {
     val prefs = remember { EncryptedCheckInQueueStore(context.applicationContext).preferences }
     var data by remember { mutableStateOf(prefs.getBoolean("travelDataSaver",false)) }
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(top=14.dp),verticalAlignment=Alignment.CenterVertically) {
-        Text(words("Language"),Modifier.weight(1f))
-        Box {
-            TextButton(onClick={menu=true}) {
-                Text(languages.getOrElse(if(choice<0) context.getSharedPreferences("language",0).getInt("index",0) else choice) { "English" })
-            }
-            DropdownMenu(menu,{menu=false}) {
-                languages.forEachIndexed { i, language ->
-                    DropdownMenuItem(text={Text(language)},onClick={
-                        choice=i
-                        context.getSharedPreferences("language",0).edit().putInt("index",i).apply()
-                        menu=false
-                    })
+    val currentLangIndex = if (choice < 0) context.getSharedPreferences("language", 0).getInt("index", 0) else choice
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { menu = true }
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(words("Language"), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        Text(
+            languages.getOrElse(currentLangIndex) { "English" },
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.secondary,
+        )
+    }
+    if (menu) {
+        FamModalSheet(
+            title = words("Language"),
+            onDismissRequest = { menu = false },
+        ) {
+            Surface(
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(22.dp),
+                color = app.withfam.mobile.ui.WithFamTheme.colors.cardSurface,
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    languages.forEachIndexed { i, language ->
+                        if (i > 0) {
+                            HorizontalDivider(
+                                Modifier.padding(start = 14.dp),
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            )
+                        }
+                        SheetOptionRow(
+                            title = language,
+                            selected = i == currentLangIndex,
+                            onClick = {
+                                choice = i
+                                context.getSharedPreferences("language", 0).edit().putInt("index", i).apply()
+                                menu = false
+                            },
+                        )
+                    }
                 }
             }
         }
     }
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+    HorizontalDivider(Modifier.padding(start=16.dp),color=MaterialTheme.colorScheme.outlineVariant)
+    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end=12.dp)) {
-            Text(words("Low data usage"))
+            Text(words("Low data usage"),style=MaterialTheme.typography.titleSmall)
             Text(words("Send routine updates less often and load routes on request. SOS stays available."),style=MaterialTheme.typography.bodySmall)
         }
-        Switch(data, { data=it; prefs.edit().putBoolean("travelDataSaver",it).apply() })
+        FamSettingSwitch(data, { data=it; prefs.edit().putBoolean("travelDataSaver",it).apply() })
     }
 }

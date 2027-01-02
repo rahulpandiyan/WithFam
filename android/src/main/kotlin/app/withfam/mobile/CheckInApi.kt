@@ -367,6 +367,36 @@ class CheckInApi {
         awaitClose { reg.remove() }
     }
 
+    // A reminder belongs to the viewer. Never create a timer or change a grant on the member's phone.
+    internal fun unconfirmedArrival(admin: String, cid: String, subject: String, placeId: String,
+                                    since: Long): Pair<Person, CirclePlace>? {
+        if (uid != admin || currentCircleId() != cid) return null
+        val root = circle(cid)
+        if (root.read().getString("owner") != admin) return null
+        val member = root.collection("members").document(subject).read()
+        val name = member.getString("name") ?: return null
+        if (member.getDate("bubbleUntil")?.after(Date()) == true) return null
+        val share = shareRef(subject, admin)
+        val grant = share.read().permission(admin) ?: return null
+        if (grant.from.toEpochMilli() > since) return null
+        val place = currentPlaces(cid).find { it.id == placeId } ?: return null
+        val events = root.collection("events").whereGreaterThanOrEqualTo("observedAt", Date(since))
+            .get(Source.SERVER).resultOrThrow().documents
+        if (events.any { it.getString("subject") == subject && it.getString("placeId") == placeId &&
+                it.getString("type") == "ARRIVED" }) return null
+        val point = try { share.collection("points").document("latest").read() }
+            catch (e: ApiFailure) { if (e.code == 403) null else throw e }
+        if (point != null && point.getString("id") == grant.id.toString()) {
+            val lat = point.getDouble("lat")
+            val lon = point.getDouble("lon")
+            val time = point.getDate("time")?.time ?: 0L
+            if (lat != null && lon != null && time >= since &&
+                ArrivalEngine.haversineMeters(lat, lon, place.lat, place.lon) <= place.radiusMeters) return null
+        }
+        if (uid != admin || share.read().permission(admin)?.id != grant.id) return null
+        return Person(subject, name) to place
+    }
+
     fun startTimer(cid: String, place: String, due: Long, owner: String): Boolean {
         val me = uid
         val ref = timerRef()
@@ -698,6 +728,11 @@ class CheckInApi {
         }
         db.document("wfGuestLinks/$token").set(payload).resultOrThrow()
         return GuestTripLink(token, cleanLabel, expiresMs, nowMs)
+    }
+
+    fun updateGuestTripLinkLocation(token: String, lat: Double, lon: Double) {
+        if (token.isBlank()) return
+        db.document("wfGuestLinks/$token").update(mapOf("lat" to lat, "lon" to lon)).resultOrThrow()
     }
 
     fun revokeGuestTripLink(token: String) {

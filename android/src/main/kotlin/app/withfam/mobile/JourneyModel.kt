@@ -215,7 +215,7 @@ fun JourneysScreen(
         LiveAutoTripCard(trip = currentTrip)
     }
 
-    JourneyTools(m, myLocalTrips, now.toEpochMilli())
+
 
     // 3. Show late-arrival alerts ONLY when someone is actually overdue (learning stays silent!).
     LateArrivalsCard(m.lateArrivalAlerts, peers, m.pins, m.places)
@@ -309,144 +309,62 @@ fun JourneysScreen(
         }
     }
 
-    // 5. Bold report heading
-    Text(
-        reportTitle,
-        modifier = Modifier.fillMaxWidth(),
-        style = MaterialTheme.typography.headlineSmall,
-        fontWeight = FontWeight.ExtraBold,
-        color = colors.onSurface,
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-    )
+    FamTitle(reportTitle, Modifier.fillMaxWidth())
 
-    // 6. Single horizontal row of 4 compact icon-only habit pills with count + trend arrow.
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        DrivingHabit.entries.forEach { habit ->
-            val tint = habitTint(habit)
-            val count = currentHabits.get(habit)
-            val prevCount = prevHabits.get(habit)
-            val trendGlyph = when {
-                period == 2 || count == prevCount -> "→"
-                count < prevCount -> "↘"
-                else -> "↗"
+    val distances = remember(allPeriodTrips, periodDays, zone) {
+        val byDay = allPeriodTrips.groupBy { Instant.ofEpochMilli(it.timestampMillis).atZone(zone).toLocalDate() }
+        periodDays.sorted().map { day -> day to byDay[day].orEmpty().sumOf { it.distanceMeters } }
+    }
+    val fastest = allPeriodTrips.maxByOrNull { it.peakSpeedKmh }?.takeIf { it.peakSpeedKmh > 0 }
+    val rider = fastest?.let { record ->
+        if (record.subjectUid == myUid || record.subjectUid == "self") selfPerson
+        else peers.firstOrNull { it.id == record.subjectUid }
+    }
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(26.dp),
+        color = Color(0xFF321F34), contentColor = Color.White) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Circle distance", style = MaterialTheme.typography.labelLarge)
+            Text(formatDistance(distances.sumOf { it.second }), style = MaterialTheme.typography.displaySmall)
+            FamDistanceChart(distances)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(when (val n = allPeriodTrips.size) {
+                    0 -> "No rides recorded yet"
+                    1 -> "1 ride"
+                    else -> "$n rides"
+                }, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                if (rider != null) Avatar(rider, memberAvatarColor(rider.id), 28.dp)
+                if (fastest != null) Text("Top speed  ${fastest.peakSpeedKmh} km/h", style = MaterialTheme.typography.labelLarge)
             }
-            val trendColor = when {
-                period == 2 || count == prevCount -> colors.onSurfaceVariant
-                count < prevCount -> wfColors.statusLive
-                else -> colors.error
-            }
-            Surface(
-                onClick = { selectedHabit = habit },
-                modifier = Modifier.weight(1f),
-                shape = CircleShape,
-                color = wfColors.cardSurface,
-                border = BorderStroke(1.dp, wfColors.glassBorder),
-                shadowElevation = 2.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Box(
-                        modifier = Modifier.size(26.dp).background(tint.copy(alpha = 0.16f), CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        HabitIcon(habit, tint, 14.dp)
+        }
+    }
+    FamTitle("Road habits", compact = true)
+    Text("Speed includes your circle. Other events come from this phone." +
+        if (period == 2) "" else " Changes compare with the week before.",
+        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    DrivingHabit.entries.chunked(2).forEach { pair ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            pair.forEach { habit ->
+                val count = currentHabits.get(habit)
+                val change = count - prevHabits.get(habit)
+                Surface(onClick = { selectedHabit = habit }, modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(18.dp), color = wfColors.cardSurface) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HabitIcon(habit, habitTint(habit), 20.dp)
+                            Text(count.toString(), style = MaterialTheme.typography.titleMedium)
+                            if (period != 2 && change != 0 && habit != DrivingHabit.OVERSPEEDING)
+                                Text(if (change > 0) "+$change" else "$change", color = if (change > 0) colors.error else wfColors.statusLive,
+                                    style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text(if (habit == DrivingHabit.OVERSPEEDING) "60+ km/h" else habit.title,
+                            style = MaterialTheme.typography.labelLarge)
                     }
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        count.toString(),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = colors.onSurface,
-                    )
-                    Spacer(Modifier.width(2.dp))
-                    Text(
-                        trendGlyph,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = trendColor,
-                    )
                 }
             }
         }
     }
-
-    // 7. Side-by-side compact summary cards: Top speed (with rider photo) + Rides & Total km.
-    val fastestRecord = allPeriodTrips.maxByOrNull { it.peakSpeedKmh }?.takeIf { it.peakSpeedKmh > 0 }
-    val fastestPerson = fastestRecord?.let { rec ->
-        if (rec.subjectUid == myUid || rec.subjectUid == "self") selfPerson
-        else peers.firstOrNull { it.id == rec.subjectUid }
-    } ?: selfPerson
-    val fastestColor = if (fastestPerson.id == "self") Color(0xFF46273F) else memberAvatarColor(fastestPerson.id)
-    val totalRides = allPeriodTrips.size
-    val totalKm = allPeriodTrips.sumOf { it.distanceMeters }
-
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(22.dp),
-            color = wfColors.cardSurface,
-            border = BorderStroke(1.dp, wfColors.glassBorder),
-            shadowElevation = 2.dp,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Avatar(fastestPerson, fastestColor, 40.dp)
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        "Top speed",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                    )
-                    Text(
-                        fastestRecord?.let { "${it.peakSpeedKmh} km/h" } ?: "—",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-        Surface(
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(22.dp),
-            color = wfColors.cardSurface,
-            border = BorderStroke(1.dp, wfColors.glassBorder),
-            shadowElevation = 2.dp,
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(words("Rides"), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    Text(totalRides.toString(), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = colors.onSurface)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(words("Total km"), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    Text(
-                        if (totalKm >= 1000.0) String.format(Locale.US, "%.1f", totalKm / 1000.0)
-                        else if (totalKm > 0.0) String.format(Locale.US, "%.1f", totalKm / 1000.0)
-                        else "0",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = colors.onSurface,
-                    )
-                }
-            }
-        }
-    }
-
+    JourneyTools(m, myLocalTrips, now.toEpochMilli())
+    FamTitle("By member", compact = true)
     // 8. Individual member cards (clean white cards, avatar + name + rides/km + alert pill).
     val myAlertCount = currentHabits.overspeeding + currentHabits.phoneOnRoad + currentHabits.quickPickup + currentHabits.suddenBrake
     val myLiveAnim = currentTrip?.let { travelAnimationResForBadge(it.mode) }
@@ -827,6 +745,7 @@ private fun HabitMeaningBottomSheet(
     val tint = habitTint(habit)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
+        dragHandle = { FamSheetHandle() },
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = colors.surface,
@@ -834,7 +753,7 @@ private fun HabitMeaningBottomSheet(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .fillMaxWidth().verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 28.dp),
@@ -1005,35 +924,7 @@ internal fun MemberTripsScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .navigationBarsPadding(),
         ) {
-            // Apple-style clean navigation bar (no duplicate avatar).
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    onClick = onClose,
-                    modifier = Modifier.size(38.dp),
-                    shape = CircleShape,
-                    color = colors.surfaceContainerLow,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Iconsax.Outline.ArrowLeft2, "Back", Modifier.size(20.dp), tint = colors.onSurface)
-                    }
-                }
-                Text(
-                    displayName,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurface,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.size(38.dp))
-            }
+            FamPageBar(displayName, onClose, subtitle = "Driving report")
 
             Column(
                 modifier = Modifier
@@ -1638,39 +1529,8 @@ internal fun TripDetailScreen(
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .navigationBarsPadding(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Surface(
-                    onClick = onClose,
-                    modifier = Modifier.size(38.dp),
-                    shape = CircleShape,
-                    color = colors.surfaceContainerLow,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Iconsax.Outline.ArrowLeft2, "Back", Modifier.size(20.dp), tint = colors.onSurface)
-                    }
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        trip.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        tripDateFmt.format(Instant.ofEpochMilli(trip.timestampMillis)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-            }
+            FamPageBar(trip.title, onClose,
+                subtitle = tripDateFmt.format(Instant.ofEpochMilli(trip.timestampMillis)))
 
             Column(
                 modifier = Modifier

@@ -16,6 +16,7 @@ mappls-conf.txt
 * (Copy).md
 
 .firebase/
+web/trip/config.js
 *-debug.log
 firebase-debug.log*
 __pycache__/

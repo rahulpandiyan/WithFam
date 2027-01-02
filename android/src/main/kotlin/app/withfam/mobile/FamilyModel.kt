@@ -525,7 +525,9 @@ class FamilyModel(app: Application) : AndroidViewModel(app) {
     private fun evaluateLateArrivals(meUid: String) {
         val alerts = ArrivalPatternModel.checkLateArrivals(
             patterns = arrivalPatterns.filter { pattern ->
-                connected && family?.people?.any { it.id == pattern.subject && it.sharesLocation } == true &&
+                val explicitDue = prefs.getLong(expectedArrivalKey(meUid, family?.id.orEmpty(), pattern.subject), 0L)
+                explicitDue + 3600000L < System.currentTimeMillis() &&
+                    connected && family?.people?.any { it.id == pattern.subject && it.sharesLocation } == true &&
                     places.any { it.id == pattern.placeId }
             },
             events = events,
